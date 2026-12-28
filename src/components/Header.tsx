@@ -9,6 +9,7 @@ interface HeaderProps {
   onToggleTheme: () => void;
   onFocusSearch: () => void;
   onOpenInstall: () => void;
+  showInstallAction?: boolean;
   savedCount: number;
   downloadsCount: number;
 }
@@ -27,6 +28,7 @@ export function Header({
   onToggleTheme,
   onFocusSearch,
   onOpenInstall,
+  showInstallAction = true,
   savedCount,
   downloadsCount,
 }: HeaderProps) {
@@ -143,17 +145,19 @@ export function Header({
               </button>
             );
           })}
-          <button
-            type="button"
-            onClick={() => {
-              setMenuOpen(false);
-              onOpenInstall();
-            }}
-            className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm font-medium text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-[#1a3042] transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>Install SoundDrop</span>
-          </button>
+          {showInstallAction && (
+            <button
+              type="button"
+              onClick={() => {
+                setMenuOpen(false);
+                onOpenInstall();
+              }}
+              className="w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm font-medium text-sky-700 dark:text-sky-300 hover:bg-slate-100 dark:hover:bg-[#1a3042] transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Install SoundDrop</span>
+            </button>
+          )}
         </div>
       )}
     </header>

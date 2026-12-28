@@ -30,11 +30,8 @@ import { AudioPlayerBar } from './components/AudioPlayerBar.tsx';
 import { VideoPlayerModal } from './components/VideoPlayerModal.tsx';
 import { TrackDetailModal } from './components/TrackDetailModal.tsx';
 import { InfoModal } from './components/InfoModal.tsx';
-
-interface BeforeInstallPromptEvent extends Event {
-  prompt: () => Promise<void>;
-  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>;
-}
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
+import { usePWAInstall } from './hooks/usePWAInstall.ts';
 
 const STORAGE_THEME = 'sounddrop-theme';
 const STORAGE_SAVED = 'sounddrop-saved';
@@ -123,8 +120,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
-  const installPromptRef = useRef<BeforeInstallPromptEvent | null>(null);
-  const [canPromptInstall, setCanPromptInstall] = useState(false);
+  const { isInstallable, isInstalled, isIOS, install: triggerPwaInstall } = usePWAInstall();
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
@@ -171,17 +167,6 @@ export default function App() {
       // ignore
     }
   }, [recentSearches]);
-
-  // Capture PWA beforeinstallprompt event
-  useEffect(() => {
-    const handleBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      installPromptRef.current = e as BeforeInstallPromptEvent;
-      setCanPromptInstall(true);
-    };
-    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
-    return () => window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
-  }, []);
 
   const savedKeys = useMemo(
     () => new Set(savedTracks.map((t) => t.key)),
@@ -423,13 +408,8 @@ export default function App() {
   };
 
   const handleTriggerInstall = async () => {
-    const deferred = installPromptRef.current;
-    if (!deferred) return;
-    await deferred.prompt();
-    const choice = await deferred.userChoice;
-    if (choice.outcome === 'accepted') {
-      installPromptRef.current = null;
-      setCanPromptInstall(false);
+    const accepted = await triggerPwaInstall();
+    if (accepted) {
       setInfoPage(null);
       showToast('SoundDrop installed');
     }
@@ -499,6 +479,7 @@ export default function App() {
         onToggleTheme={() => setIsDark((prev) => !prev)}
         onFocusSearch={handleFocusSearch}
         onOpenInstall={() => setInfoPage('install')}
+        showInstallAction={!isInstalled}
         savedCount={savedTracks.length}
         downloadsCount={downloadHistory.length}
       />
@@ -922,23 +903,25 @@ export default function App() {
           </section>
         )}
 
-        {/* Install SoundDrop button above footer (matching screenshot rhythm) */}
-        <div className="mt-14 flex justify-center">
-          <button
-            type="button"
-            onClick={() => {
-              if (canPromptInstall) {
-                handleTriggerInstall();
-              } else {
-                setInfoPage('install');
-              }
-            }}
-            className="min-h-[44px] px-6 rounded-full bg-white dark:bg-[#152838] border border-slate-200 dark:border-[#2a4256] hover:border-sky-400/60 text-sky-700 dark:text-sky-300 text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>Install SoundDrop</span>
-          </button>
-        </div>
+        {/* Install SoundDrop button above footer (hidden when already installed in standalone mode) */}
+        {!isInstalled && (
+          <div className="mt-14 flex justify-center">
+            <button
+              type="button"
+              onClick={() => {
+                if (isInstallable) {
+                  handleTriggerInstall();
+                } else {
+                  setInfoPage('install');
+                }
+              }}
+              className="min-h-[44px] px-6 rounded-full bg-white dark:bg-[#152838] border border-slate-200 dark:border-[#2a4256] hover:border-sky-400/60 text-sky-700 dark:text-sky-300 text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>{isIOS ? 'Install on iPhone' : 'Install SoundDrop'}</span>
+            </button>
+          </div>
+        )}
       </main>
 
       {/* Clean Footer matching screenshot links */}
@@ -1019,11 +1002,14 @@ export default function App() {
       {infoPage && (
         <InfoModal
           page={infoPage}
-          canPromptInstall={canPromptInstall}
+          canPromptInstall={isInstallable}
           onTriggerInstall={handleTriggerInstall}
           onClose={() => setInfoPage(null)}
         />
       )}
+
+      {/* Offline Connectivity Banner */}
+      <OfflineIndicator hasBottomPlayer={Boolean(currentAudio)} />
 
       {/* Subtle Toast Notification */}
       {toastMessage && (
