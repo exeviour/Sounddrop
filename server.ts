@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
 import {
   fetchChartsCatalog,
+  handleHlsProxyRequest,
   handleMediaProxyRequest,
   searchCatalog,
 } from './lib/musicApi.ts';
@@ -23,6 +24,7 @@ app.use(express.json());
 app.get('/api/search', async (req: Request, res: Response) => {
   const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
   const typeParam = typeof req.query.type === 'string' ? req.query.type : 'all';
+  const pageParam = typeof req.query.page === 'string' ? req.query.page : '1';
 
   if (!rawQuery) {
     res.status(400).json({ error: 'Search query is required.' });
@@ -30,7 +32,7 @@ app.get('/api/search', async (req: Request, res: Response) => {
   }
 
   try {
-    const result = await searchCatalog(rawQuery, typeParam);
+    const result = await searchCatalog(rawQuery, typeParam, pageParam);
     res.json(result);
   } catch {
     res.status(502).json({ error: 'Search is temporarily unavailable.' });
@@ -63,6 +65,15 @@ app.get('/api/download', async (req: Request, res: Response) => {
     id: typeof req.query.id === 'string' ? req.query.id : '',
     filename: typeof req.query.filename === 'string' ? req.query.filename : undefined,
     asAttachment: true,
+  });
+});
+
+app.get('/api/hls', async (req: Request, res: Response) => {
+  await handleHlsProxyRequest(req, res, {
+    id: typeof req.query.id === 'string' ? req.query.id : '',
+    seg: typeof req.query.s === 'string' ? req.query.s : '',
+    token: typeof req.query.t === 'string' ? req.query.t : '',
+    url: typeof req.query.u === 'string' ? req.query.u : '',
   });
 });
 

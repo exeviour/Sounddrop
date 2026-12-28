@@ -4,6 +4,7 @@ import { getQueryParam, searchCatalog } from '../lib/musicApi.ts';
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   const q = getQueryParam(req, 'q').trim();
   const type = getQueryParam(req, 'type') || 'all';
+  const page = getQueryParam(req, 'page') || '1';
 
   if (!q) {
     res.statusCode = 400;
@@ -13,7 +14,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
-    const result = await searchCatalog(q, type);
+    const result = await searchCatalog(q, type, page);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
     res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');

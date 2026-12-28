@@ -34,6 +34,8 @@ export interface NormalizedTrack {
 export interface SearchApiResult {
   query: string;
   type: SearchMediaType;
+  page: number;
+  hasMore: boolean;
   tracks: NormalizedTrack[];
   broadened: boolean;
   broadenedFrom?: string;
@@ -274,119 +276,142 @@ function setCached(key: string, value: unknown): void {
   responseCache.set(key, { expiresAt: Date.now() + MEMORY_CACHE_TTL_MS, value });
 }
 
-async function queryDeezerTracks(term: string, limit = 16): Promise<NormalizedTrack[]> {
+interface PagedTracks {
+  tracks: NormalizedTrack[];
+  hasMore: boolean;
+}
+
+async function queryDeezerTracks(term: string, limit = 16, page = 1): Promise<PagedTracks> {
+  const index = Math.max(0, (page - 1) * limit);
   try {
     const json = await fetchJsonWithTimeout(
-      `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}`
+      `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}&index=${index}`
     );
-    if (!Array.isArray(json?.data)) return [];
-    return json.data
+    if (!Array.isArray(json?.data)) return { tracks: [], hasMore: false };
+    const tracks = json.data
       .map(mapDeezerTrack)
       .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t));
+    const total = Number(json?.total) || 0;
+    const hasMore = total > index + json.data.length || Boolean(json?.next);
+    return { tracks, hasMore };
   } catch {
-    return [];
+    return { tracks: [], hasMore: false };
   }
 }
 
-async function queryAudiusTracks(term: string, limit = 10): Promise<NormalizedTrack[]> {
+async function queryAudiusTracks(term: string, limit = 10, page = 1): Promise<PagedTracks> {
+  const offset = Math.max(0, (page - 1) * limit);
   try {
     const json = await fetchJsonWithTimeout(
-      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(term)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}`
+      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(term)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}&offset=${offset}`
     );
-    if (!Array.isArray(json?.data)) return [];
-    return json.data
+    if (!Array.isArray(json?.data)) return { tracks: [], hasMore: false };
+    const tracks = json.data
       .map(mapAudiusTrack)
       .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t));
+    return { tracks, hasMore: json.data.length >= limit };
   } catch {
-    return [];
+    return { tracks: [], hasMore: false };
   }
 }
 
-async function queryItunesAudioMultiRegion(term: string, limit = 12): Promise<NormalizedTrack[]> {
+async function queryItunesAudioMultiRegion(term: string, limit = 12, page = 1): Promise<PagedTracks> {
   // ZA covers Southern African & Zimbabwean catalogs; US catches global releases without redundant ZW round-trip
+  const offset = Math.max(0, (page - 1) * limit);
   const regions = ['ZA', 'US'];
   const batches = await Promise.all(
     regions.map((country) =>
       fetchJsonWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=music&entity=song&limit=${limit}`,
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=music&entity=song&limit=${limit}&offset=${offset}`,
         3000
       )
-        .then((json) =>
-          Array.isArray(json?.results)
-            ? json.results
-                .map(mapItunesAudio)
-                .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
-            : []
-        )
-        .catch(() => [] as NormalizedTrack[])
+        .then((json) => {
+          const rawList = Array.isArray(json?.results) ? json.results : [];
+          return {
+            rawCount: rawList.length,
+            tracks: rawList
+              .map(mapItunesAudio)
+              .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t)),
+          };
+        })
+        .catch(() => ({ rawCount: 0, tracks: [] as NormalizedTrack[] }))
     )
   );
 
   const seen = new Set<string>();
   const merged: NormalizedTrack[] = [];
+  let hasMore = false;
   for (const batch of batches) {
-    for (const track of batch) {
+    if (batch.rawCount >= limit) hasMore = true;
+    for (const track of batch.tracks) {
       if (!seen.has(track.key)) {
         seen.add(track.key);
         merged.push(track);
       }
     }
   }
-  return merged;
+  return { tracks: merged, hasMore };
 }
 
 async function queryItunesVideosMultiRegion(
   term: string,
   limit = 8,
-  includeUs = false
-): Promise<NormalizedTrack[]> {
+  includeUs = false,
+  page = 1
+): Promise<PagedTracks> {
+  const offset = Math.max(0, (page - 1) * limit);
   const regions = includeUs ? ['ZA', 'US'] : ['ZA'];
   const batches = await Promise.all(
     regions.map((country) =>
       fetchJsonWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=musicVideo&entity=musicVideo&limit=${limit}`,
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=musicVideo&entity=musicVideo&limit=${limit}&offset=${offset}`,
         3000
       )
-        .then((json) =>
-          Array.isArray(json?.results)
-            ? json.results
-                .map(mapItunesVideo)
-                .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
-            : []
-        )
-        .catch(() => [] as NormalizedTrack[])
+        .then((json) => {
+          const rawList = Array.isArray(json?.results) ? json.results : [];
+          return {
+            rawCount: rawList.length,
+            tracks: rawList
+              .map(mapItunesVideo)
+              .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t)),
+          };
+        })
+        .catch(() => ({ rawCount: 0, tracks: [] as NormalizedTrack[] }))
     )
   );
 
   const seen = new Set<string>();
   const merged: NormalizedTrack[] = [];
+  let hasMore = false;
   for (const batch of batches) {
-    for (const track of batch) {
+    if (batch.rawCount >= limit) hasMore = true;
+    for (const track of batch.tracks) {
       if (!seen.has(track.key)) {
         seen.add(track.key);
         merged.push(track);
       }
     }
   }
-  return merged;
+  return { tracks: merged, hasMore };
 }
 
 function isValidDailymotionId(id: string): boolean {
   return /^[a-zA-Z0-9]{4,20}$/.test(id);
 }
 
-async function queryDailymotionVideos(term: string, limit = 8): Promise<NormalizedTrack[]> {
+async function queryDailymotionVideos(term: string, limit = 8, page = 1): Promise<PagedTracks> {
   const words = term
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length >= 3);
+  const fetchLimit = Math.max(limit, 10);
 
   try {
     const json = await fetchJsonWithTimeout(
-      `https://api.dailymotion.com/videos?search=${encodeURIComponent(term)}&fields=id,title,duration,thumbnail_480_url,owner.screenname,url&limit=${Math.max(limit, 10)}`,
+      `https://api.dailymotion.com/videos?search=${encodeURIComponent(term)}&fields=id,title,duration,thumbnail_720_url,thumbnail_480_url,owner.screenname,url&limit=${fetchLimit}&page=${page}`,
       3000
     );
-    if (!Array.isArray(json?.list)) return [];
+    if (!Array.isArray(json?.list)) return { tracks: [], hasMore: false };
 
     const mapped: NormalizedTrack[] = [];
     for (const raw of json.list) {
@@ -404,10 +429,16 @@ async function queryDailymotionVideos(term: string, limit = 8): Promise<Normaliz
         continue;
       }
 
-      const thumb =
+      const thumb720 =
+        typeof raw?.thumbnail_720_url === 'string'
+          ? raw.thumbnail_720_url.replace(/^http:\/\//, 'https://')
+          : '';
+      const thumb480 =
         typeof raw?.thumbnail_480_url === 'string'
           ? raw.thumbnail_480_url.replace(/^http:\/\//, 'https://')
           : '';
+      const artworkUrl = thumb720 || thumb480;
+      const artworkFallbackUrl = thumb480 || thumb720;
       const durationSec = Number(raw?.duration) || 0;
       const pageUrl =
         typeof raw?.url === 'string' && raw.url.startsWith('http')
@@ -427,11 +458,11 @@ async function queryDailymotionVideos(term: string, limit = 8): Promise<Normaliz
         durationSec,
         previewDurationSec: durationSec,
         isFullLength: true,
-        artworkUrl: thumb,
-        artworkFallbackUrl: thumb,
+        artworkUrl,
+        artworkFallbackUrl,
         formatLabel: 'Video',
         fileExt: 'mp4',
-        streamUrl: `https://geo.dailymotion.com/player.html?video=${encodeURIComponent(id)}&autoplay=1`,
+        streamUrl: `/api/hls?id=${encodeURIComponent(id)}`,
         downloadUrl: '',
         externalUrl: pageUrl,
         isDownloadableFlag: false,
@@ -440,9 +471,10 @@ async function queryDailymotionVideos(term: string, limit = 8): Promise<Normaliz
       if (mapped.length >= limit) break;
     }
 
-    return mapped;
+    const hasMore = Boolean(json?.has_more) && json.list.length > 0;
+    return { tracks: mapped, hasMore };
   } catch {
-    return [];
+    return { tracks: [], hasMore: false };
   }
 }
 
@@ -473,57 +505,82 @@ function mergeSearchResults(
     itunesVideoTracks.length
   );
 
+  const ordered: NormalizedTrack[] = [];
   for (let i = 0; i < maxLen; i++) {
-    if (i < deezerTracks.length) pushUnique(deezerTracks[i]);
-    if (i < itunesAudioTracks.length) pushUnique(itunesAudioTracks[i]);
-    if (i < audiusTracks.length) pushUnique(audiusTracks[i]);
-    if (type !== 'audio' && i < itunesVideoTracks.length && (type === 'video' || i < 4)) {
-      pushUnique(itunesVideoTracks[i]);
-    }
+    if (i < audiusTracks.length) ordered.push(audiusTracks[i]);
+    if (type !== 'audio' && i < itunesVideoTracks.length) ordered.push(itunesVideoTracks[i]);
+    if (i < deezerTracks.length) ordered.push(deezerTracks[i]);
+    if (i < itunesAudioTracks.length) ordered.push(itunesAudioTracks[i]);
   }
 
-  return combined;
+  for (const track of ordered) {
+    if (type === 'all' && track.mediaKind === 'video' && track.source === 'itunes') {
+      if (combined.filter((t) => t.mediaKind === 'video').length >= 6) continue;
+    }
+    pushUnique(track);
+  }
+
+  // Place full-length streams (Audius full MP3 & Dailymotion full video) ahead of 30s previews
+  const fullLength = combined.filter((t) => t.isFullLength);
+  const previews = combined.filter((t) => !t.isFullLength);
+  return [...fullLength, ...previews];
 }
 
-async function executeSearchPass(q: string, type: SearchMediaType) {
-  const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks, dailymotionTracks] =
+async function executeSearchPass(q: string, type: SearchMediaType, page = 1) {
+  const empty: PagedTracks = { tracks: [], hasMore: false };
+  const [deezerRes, audiusRes, itunesAudioRes, itunesVideoRes, dailymotionRes] =
     await Promise.all([
-      type === 'video' ? Promise.resolve([]) : queryDeezerTracks(q, 14),
-      type === 'video' ? Promise.resolve([]) : queryAudiusTracks(q, 6),
-      type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(q, 10),
-      type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(q, 8, type === 'video'),
+      type === 'video' ? Promise.resolve(empty) : queryDeezerTracks(q, 14, page),
+      type === 'video' ? Promise.resolve(empty) : queryAudiusTracks(q, 12, page),
+      type === 'video' ? Promise.resolve(empty) : queryItunesAudioMultiRegion(q, 10, page),
+      type === 'audio' ? Promise.resolve(empty) : queryItunesVideosMultiRegion(q, 8, type === 'video', page),
       type === 'audio'
-        ? Promise.resolve([])
-        : queryDailymotionVideos(q, type === 'video' ? 12 : 4),
+        ? Promise.resolve(empty)
+        : queryDailymotionVideos(q, type === 'video' ? 16 : 8, page),
     ]);
 
-  const videoTracks = [...itunesVideoTracks, ...dailymotionTracks];
+  const videoTracks = [...itunesVideoRes.tracks, ...dailymotionRes.tracks];
+  const hasMore =
+    deezerRes.hasMore ||
+    audiusRes.hasMore ||
+    itunesAudioRes.hasMore ||
+    itunesVideoRes.hasMore ||
+    dailymotionRes.hasMore;
+
   return {
-    deezerTracks,
-    audiusTracks,
-    itunesAudioTracks,
-    itunesVideoTracks,
-    dailymotionTracks,
+    deezerTracks: deezerRes.tracks,
+    audiusTracks: audiusRes.tracks,
+    itunesAudioTracks: itunesAudioRes.tracks,
+    itunesVideoTracks: itunesVideoRes.tracks,
+    dailymotionTracks: dailymotionRes.tracks,
+    hasMore,
     combined: mergeSearchResults(
       type,
-      deezerTracks,
-      audiusTracks,
-      itunesAudioTracks,
+      deezerRes.tracks,
+      audiusRes.tracks,
+      itunesAudioRes.tracks,
       videoTracks
     ),
   };
 }
 
-export async function searchCatalog(rawQuery: string, rawType?: string): Promise<SearchApiResult> {
+export async function searchCatalog(
+  rawQuery: string,
+  rawType?: string,
+  rawPage: number | string = 1
+): Promise<SearchApiResult> {
   const type: SearchMediaType = rawType === 'audio' || rawType === 'video' ? rawType : 'all';
+  const parsedPage = Number.parseInt(String(rawPage), 10);
+  const page = Number.isFinite(parsedPage) ? Math.min(Math.max(parsedPage, 1), 10) : 1;
   const q = rawQuery.trim().slice(0, 120);
-  const cacheKey = `search:${type}:${q.toLowerCase()}`;
+  const cacheKey = `search:${type}:${page}:${q.toLowerCase()}`;
   const cached = getCached<SearchApiResult>(cacheKey);
   if (cached) return cached;
 
-  const firstPass = await executeSearchPass(q, type);
+  const firstPass = await executeSearchPass(q, type, page);
 
   let tracks = firstPass.combined;
+  let hasMore = firstPass.hasMore && page < 10;
   let broadened = false;
   let sources = {
     deezer: firstPass.deezerTracks.length,
@@ -533,22 +590,23 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
     dailymotion: firstPass.dailymotionTracks.length,
   };
 
-  // Lightweight Pass 2 fallback for multi-word queries
+  // Lightweight Pass 2 fallback for multi-word queries (page 1 only)
   const words = q.split(/\s+/).filter((w) => w.length >= 2);
-  if (tracks.length < 4 && words.length >= 2) {
+  if (page === 1 && tracks.length < 4 && words.length >= 2) {
     if (type === 'video') {
-      const dmFallback = await queryDailymotionVideos(words[0], 10);
-      if (dmFallback.length > 0) {
+      const dmFallback = await queryDailymotionVideos(words[0], 10, 1);
+      if (dmFallback.tracks.length > 0) {
         const seenKeys = new Set(tracks.map((t) => t.key));
-        for (const t of dmFallback) {
+        for (const t of dmFallback.tracks) {
           if (!seenKeys.has(t.key)) {
             seenKeys.add(t.key);
             tracks.push(t);
           }
         }
-        sources.dailymotion += dmFallback.length;
+        sources.dailymotion += dmFallback.tracks.length;
         broadened = true;
       }
+      if (dmFallback.hasMore && page < 10) hasMore = true;
     } else {
       const candidates =
         words.length >= 3
@@ -562,7 +620,7 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
       const fallbackResults = await Promise.all(
         uniqueCandidates.map(async (term) => {
           const [dz, it] = await Promise.all([
-            queryDeezerTracks(term, 10),
+            queryDeezerTracks(term, 10, 1),
             fetchJsonWithTimeout(
               `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=ZA&media=music&entity=song&limit=10`,
               2500
@@ -577,9 +635,9 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
               .catch(() => [] as NormalizedTrack[]),
           ]);
           return {
-            deezerTracks: dz,
+            deezerTracks: dz.tracks,
             itunesAudioTracks: it,
-            combined: mergeSearchResults(type, dz, [], it, []),
+            combined: mergeSearchResults(type, dz.tracks, [], it, []),
           };
         })
       );
@@ -634,6 +692,8 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
   const result: SearchApiResult = {
     query: q,
     type,
+    page,
+    hasMore,
     tracks,
     broadened,
     broadenedFrom: broadened ? q : undefined,
@@ -706,9 +766,10 @@ export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): P
     ? `https://api.audius.co/v1/tracks/trending?genre=${encodeURIComponent(preset.audiusGenre)}&app_name=${AUDIUS_APP_NAME}&limit=8`
     : `https://api.audius.co/v1/tracks/trending?app_name=${AUDIUS_APP_NAME}&limit=8`;
 
-  const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks, dailymotionTracks] =
+  const empty: PagedTracks = { tracks: [], hasMore: false };
+  const [deezerRes, audiusTracks, itunesAudioRes, itunesVideoRes, dailymotionRes] =
     await Promise.all([
-      type === 'video' ? Promise.resolve([]) : queryDeezerTracks(preset.deezerTerm, 12),
+      type === 'video' ? Promise.resolve(empty) : queryDeezerTracks(preset.deezerTerm, 12, 1),
       type === 'video'
         ? Promise.resolve([])
         : fetchJsonWithTimeout(audiusUrl, 3000)
@@ -720,17 +781,17 @@ export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): P
                 : []
             )
             .catch(() => [] as NormalizedTrack[]),
-      type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(preset.itunesTerm, 10),
-      type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(preset.itunesTerm, 6, type === 'video'),
-      type === 'audio' ? Promise.resolve([]) : queryDailymotionVideos(preset.itunesTerm, type === 'video' ? 10 : 3),
+      type === 'video' ? Promise.resolve(empty) : queryItunesAudioMultiRegion(preset.itunesTerm, 10, 1),
+      type === 'audio' ? Promise.resolve(empty) : queryItunesVideosMultiRegion(preset.itunesTerm, 6, type === 'video', 1),
+      type === 'audio' ? Promise.resolve(empty) : queryDailymotionVideos(preset.itunesTerm, type === 'video' ? 10 : 3, 1),
     ]);
 
   const tracks = mergeSearchResults(
     type,
-    deezerTracks,
+    deezerRes.tracks,
     audiusTracks,
-    itunesAudioTracks,
-    [...itunesVideoTracks, ...dailymotionTracks]
+    itunesAudioRes.tracks,
+    [...itunesVideoRes.tracks, ...dailymotionRes.tracks]
   );
 
   const result: ChartsApiResult = {
@@ -828,7 +889,7 @@ async function proxyUpstreamMedia(
   }
 
   const controller = new AbortController();
-  req.on('close', () => {
+  res.on('close', () => {
     if (!res.writableEnded) controller.abort();
   });
 
@@ -948,6 +1009,394 @@ export async function handleMediaProxyRequest(
           ? 'Unable to download this track right now.'
           : 'Unable to stream this track right now.',
       });
+    }
+  }
+}
+
+function isAllowedDailymotionCdnUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    const host = parsed.hostname.toLowerCase();
+    return (
+      host === 'dailymotion.com' ||
+      host.endsWith('.dailymotion.com') ||
+      host === 'dmcdn.net' ||
+      host.endsWith('.dmcdn.net')
+    );
+  } catch {
+    return false;
+  }
+}
+
+interface CachedHlsEntry {
+  playlist: string;
+  segments: string[];
+  expiresAt: number;
+}
+
+const HLS_CACHE_TTL_MS = 2 * 60 * 1000;
+const MAX_HLS_CACHE_ENTRIES = 60;
+const hlsCache = new Map<string, CachedHlsEntry>();
+
+function getCachedHls(id: string): CachedHlsEntry | null {
+  const entry = hlsCache.get(id);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    hlsCache.delete(id);
+    return null;
+  }
+  return entry;
+}
+
+function setCachedHls(id: string, entry: Omit<CachedHlsEntry, 'expiresAt'>): void {
+  if (hlsCache.size >= MAX_HLS_CACHE_ENTRIES) {
+    const oldestKey = hlsCache.keys().next().value;
+    if (oldestKey) hlsCache.delete(oldestKey);
+  }
+  hlsCache.set(id, { ...entry, expiresAt: Date.now() + HLS_CACHE_TTL_MS });
+}
+
+function encodeHlsToken(url: string): string {
+  return Buffer.from(url, 'utf8').toString('base64url');
+}
+
+function decodeHlsToken(token: string): string | null {
+  if (!token || !/^[A-Za-z0-9_-]{8,1024}$/.test(token)) return null;
+  try {
+    return Buffer.from(token, 'base64url').toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
+function rewriteHlsPlaylist(
+  body: string,
+  baseUrl: string,
+  videoId?: string
+): { rewritten: string; segments: string[] } {
+  const segments: string[] = [];
+
+  const toProxyUrl = (rawRef: string, isSegmentLine: boolean): string | null => {
+    try {
+      const resolved = new URL(rawRef, baseUrl);
+      resolved.hash = '';
+      if (!isAllowedDailymotionCdnUrl(resolved.href)) return null;
+      // Compact indexed segment URLs shrink playlists ~9x (41KB -> ~4.5KB) for faster mobile start.
+      if (videoId && isSegmentLine && !resolved.pathname.toLowerCase().endsWith('.m3u8')) {
+        const idx = segments.length;
+        segments.push(resolved.href);
+        return `/api/hls?id=${encodeURIComponent(videoId)}&s=${idx}`;
+      }
+      return `/api/hls?t=${encodeHlsToken(resolved.href)}`;
+    } catch {
+      return null;
+    }
+  };
+
+  const rewritten = body
+    .split(/\r?\n/)
+    .map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return line;
+      if (trimmed.startsWith('#')) {
+        return line.replace(/URI="([^"]+)"/g, (match, ref: string) => {
+          const proxied = toProxyUrl(ref, false);
+          return proxied ? `URI="${proxied}"` : match;
+        });
+      }
+      return toProxyUrl(trimmed, true) || line;
+    })
+    .join('\n');
+
+  return { rewritten, segments };
+}
+
+function extractSingleVariantUrl(masterBody: string, baseUrl: string): string | null {
+  if (!masterBody.includes('#EXT-X-STREAM-INF')) return null;
+  const variantLines = masterBody
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith('#'));
+  if (variantLines.length !== 1) return null;
+  try {
+    const resolved = new URL(variantLines[0], baseUrl);
+    resolved.hash = '';
+    return isAllowedDailymotionCdnUrl(resolved.href) ? resolved.href : null;
+  } catch {
+    return null;
+  }
+}
+
+async function resolveDailymotionHlsUrl(id: string): Promise<string | null> {
+  try {
+    const meta = await fetchJsonWithTimeout(
+      `https://www.dailymotion.com/player/metadata/video/${encodeURIComponent(id)}`,
+      4500
+    );
+    if (!meta || meta.error || meta.protected_delivery === true) return null;
+
+    const qualities = meta.qualities;
+    if (!qualities || typeof qualities !== 'object') return null;
+
+    const candidates: Array<{ url: string; quality: number }> = [];
+    for (const [label, entries] of Object.entries(qualities)) {
+      if (!Array.isArray(entries)) continue;
+      for (const entry of entries) {
+        if (
+          entry &&
+          typeof entry.url === 'string' &&
+          entry.type === 'application/x-mpegURL' &&
+          isAllowedDailymotionCdnUrl(entry.url)
+        ) {
+          const numeric = label === 'auto' ? 10000 : Number(label) || 0;
+          candidates.push({ url: entry.url, quality: numeric });
+        }
+      }
+    }
+
+    if (candidates.length === 0) return null;
+    candidates.sort((a, b) => b.quality - a.quality);
+    return candidates[0].url;
+  } catch {
+    return null;
+  }
+}
+
+async function fetchHlsUpstream(url: string, parentSignal: AbortSignal, timeoutMs = 8000): Promise<Response> {
+  const timeoutController = new AbortController();
+  const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
+  const onParentAbort = () => timeoutController.abort();
+  parentSignal.addEventListener('abort', onParentAbort, { once: true });
+  try {
+    return await fetch(url, {
+      headers: {
+        'User-Agent': USER_AGENT,
+        Referer: 'https://www.dailymotion.com/',
+      },
+      redirect: 'follow',
+      signal: timeoutController.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+    parentSignal.removeEventListener('abort', onParentAbort);
+  }
+}
+
+async function loadAndCacheDailymotionPlaylist(
+  id: string,
+  parentSignal: AbortSignal
+): Promise<CachedHlsEntry | { error: string; status: number }> {
+  const existing = getCachedHls(id);
+  if (existing) return existing;
+
+  const masterUrl = await resolveDailymotionHlsUrl(id);
+  if (!masterUrl) {
+    return { error: 'Video stream unavailable.', status: 404 };
+  }
+
+  let upstreamRes = await fetchHlsUpstream(masterUrl, parentSignal, 6000);
+  let finalUrl = upstreamRes.url || masterUrl;
+  if (!isAllowedDailymotionCdnUrl(finalUrl)) {
+    return { error: 'Invalid stream redirect.', status: 502 };
+  }
+  if (!upstreamRes.ok) {
+    const status = upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502;
+    return { error: 'Video stream unavailable.', status };
+  }
+
+  let body = await upstreamRes.text();
+  if (!body.trimStart().startsWith('#EXTM3U')) {
+    return { error: 'Invalid video playlist.', status: 502 };
+  }
+
+  const singleVariant = extractSingleVariantUrl(body, finalUrl);
+  if (singleVariant) {
+    const variantRes = await fetchHlsUpstream(singleVariant, parentSignal, 6000);
+    const variantFinalUrl = variantRes.url || singleVariant;
+    if (variantRes.ok && isAllowedDailymotionCdnUrl(variantFinalUrl)) {
+      const variantBody = await variantRes.text();
+      if (variantBody.trimStart().startsWith('#EXTM3U')) {
+        body = variantBody;
+        finalUrl = variantFinalUrl;
+      }
+    }
+  }
+
+  const { rewritten, segments } = rewriteHlsPlaylist(body, finalUrl, id);
+  const entry: CachedHlsEntry = {
+    playlist: rewritten,
+    segments,
+    expiresAt: Date.now() + HLS_CACHE_TTL_MS,
+  };
+  setCachedHls(id, { playlist: rewritten, segments });
+  return entry;
+}
+
+export async function handleHlsProxyRequest(
+  _req: IncomingMessage,
+  res: ServerResponse,
+  params: { id?: string; seg?: string; token?: string; url?: string }
+): Promise<void> {
+  const id = (params.id || '').trim();
+  const segParam = (params.seg || '').trim();
+  const token = (params.token || '').trim();
+  const rawUrl = (params.url || '').trim();
+
+  const controller = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) controller.abort();
+  });
+
+  try {
+    // Serve cached/resolved compact playlist or indexed segment for /api/hls?id=...(&s=N)
+    if (id && !token && !rawUrl) {
+      if (!isValidDailymotionId(id)) {
+        sendJson(res, 400, { error: 'Invalid video ID.' });
+        return;
+      }
+
+      const loaded = await loadAndCacheDailymotionPlaylist(id, controller.signal);
+      if ('error' in loaded) {
+        sendJson(res, loaded.status, { error: loaded.error });
+        return;
+      }
+
+      if (segParam === '') {
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.setHeader('Cache-Control', 'public, max-age=120');
+        res.end(loaded.playlist);
+        return;
+      }
+
+      if (!/^\d{1,5}$/.test(segParam)) {
+        sendJson(res, 400, { error: 'Invalid segment index.' });
+        return;
+      }
+      const segUrl = loaded.segments[Number(segParam)];
+      if (!segUrl || !isAllowedDailymotionCdnUrl(segUrl)) {
+        sendJson(res, 404, { error: 'Video segment not found.' });
+        return;
+      }
+
+      const segRes = await fetchHlsUpstream(segUrl, controller.signal, 8000);
+      if (!isAllowedDailymotionCdnUrl(segRes.url || segUrl)) {
+        sendJson(res, 502, { error: 'Invalid stream redirect.' });
+        return;
+      }
+      if (!segRes.ok) {
+        const code = segRes.status >= 400 && segRes.status < 600 ? segRes.status : 502;
+        sendJson(res, code, { error: 'Video segment unavailable.' });
+        return;
+      }
+
+      res.statusCode = segRes.status;
+      res.setHeader('Content-Type', segRes.headers.get('content-type') || 'video/mp2t');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      const contentLength = segRes.headers.get('content-length');
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (!segRes.body) {
+        res.end();
+        return;
+      }
+      const nodeStream = Readable.fromWeb(segRes.body as any);
+      nodeStream.on('error', () => {
+        if (!res.headersSent) sendJson(res, 502, { error: 'Video stream interrupted.' });
+        else res.end();
+      });
+      nodeStream.pipe(res);
+      return;
+    }
+
+    let targetUrl = '';
+    if (token) {
+      const decoded = decodeHlsToken(token);
+      if (!decoded) {
+        sendJson(res, 400, { error: 'Invalid stream token.' });
+        return;
+      }
+      try {
+        const parsed = new URL(decoded);
+        parsed.hash = '';
+        if (!isAllowedDailymotionCdnUrl(parsed.href)) {
+          sendJson(res, 400, { error: 'Invalid stream URL.' });
+          return;
+        }
+        targetUrl = parsed.href;
+      } catch {
+        sendJson(res, 400, { error: 'Invalid stream URL.' });
+        return;
+      }
+    } else if (rawUrl) {
+      try {
+        const parsed = new URL(rawUrl);
+        parsed.hash = '';
+        if (!isAllowedDailymotionCdnUrl(parsed.href)) {
+          sendJson(res, 400, { error: 'Invalid stream URL.' });
+          return;
+        }
+        targetUrl = parsed.href;
+      } catch {
+        sendJson(res, 400, { error: 'Invalid stream URL.' });
+        return;
+      }
+    } else {
+      sendJson(res, 400, { error: 'Video ID or stream token is required.' });
+      return;
+    }
+
+    const upstreamRes = await fetchHlsUpstream(targetUrl, controller.signal, 8000);
+    const finalUrl = upstreamRes.url || targetUrl;
+    if (!isAllowedDailymotionCdnUrl(finalUrl)) {
+      sendJson(res, 502, { error: 'Invalid stream redirect.' });
+      return;
+    }
+    if (!upstreamRes.ok) {
+      const code = upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502;
+      sendJson(res, code, { error: 'Video stream unavailable.' });
+      return;
+    }
+
+    const contentType = (upstreamRes.headers.get('content-type') || '').toLowerCase();
+    const isManifest =
+      contentType.includes('mpegurl') ||
+      contentType.includes('m3u8') ||
+      finalUrl.split('?')[0].endsWith('.m3u8');
+
+    if (isManifest) {
+      const body = await upstreamRes.text();
+      if (!body.trimStart().startsWith('#EXTM3U')) {
+        sendJson(res, 502, { error: 'Invalid video playlist.' });
+        return;
+      }
+      const { rewritten } = rewriteHlsPlaylist(body, finalUrl);
+      res.statusCode = 200;
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+      res.setHeader('Cache-Control', 'public, max-age=120');
+      res.end(rewritten);
+      return;
+    }
+
+    res.statusCode = upstreamRes.status;
+    res.setHeader('Content-Type', contentType || 'video/mp2t');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    const contentLength = upstreamRes.headers.get('content-length');
+    if (contentLength) res.setHeader('Content-Length', contentLength);
+    if (!upstreamRes.body) {
+      res.end();
+      return;
+    }
+
+    const nodeStream = Readable.fromWeb(upstreamRes.body as any);
+    nodeStream.on('error', () => {
+      if (!res.headersSent) sendJson(res, 502, { error: 'Video stream interrupted.' });
+      else res.end();
+    });
+    nodeStream.pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      sendJson(res, 502, { error: 'Unable to load this video right now.' });
     }
   }
 }

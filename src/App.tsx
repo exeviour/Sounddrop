@@ -85,9 +85,12 @@ export default function App() {
   const [queryInput, setQueryInput] = useState('');
   const [submittedQuery, setSubmittedQuery] = useState('');
   const [mediaFilter, setMediaFilter] = useState<SearchMediaFilter>('all');
+  const [fullLengthOnly, setFullLengthOnly] = useState(false);
 
   const [searchTracks, setSearchTracks] = useState<MusicTrack[]>([]);
   const [searchBroadened, setSearchBroadened] = useState(false);
+  const [searchPage, setSearchPage] = useState(1);
+  const [searchHasMore, setSearchHasMore] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [searchError, setSearchError] = useState('');
 
@@ -121,6 +124,7 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const resultsTopRef = useRef<HTMLElement | null>(null);
   const searchCacheRef = useRef<Map<string, SearchResponse>>(new Map());
   const chartsCacheRef = useRef<Map<string, ChartsResponse>>(new Map());
   const searchAbortRef = useRef<AbortController | null>(null);
@@ -238,28 +242,33 @@ export default function App() {
     fetchCharts('All', 'all');
   }, [fetchCharts]);
 
-  // Perform search with instant session cache, request cancellation, and fast direct fallback
+  // Perform search with instant session cache, pagination, request cancellation, and fast direct fallback
   const runSearch = useCallback(
-    async (rawTerm: string, filter: SearchMediaFilter = mediaFilter) => {
+    async (rawTerm: string, filter: SearchMediaFilter = mediaFilter, page = 1) => {
       const term = rawTerm.trim();
       if (!term) return;
+      const targetPage = Math.max(1, Math.min(page, 10));
 
       setQueryInput(term);
       setSubmittedQuery(term);
+      setSearchPage(targetPage);
       setActiveTab('search');
       setSearchError('');
 
-      setRecentSearches((prev) => {
-        const next = [term, ...prev.filter((item) => item.toLowerCase() !== term.toLowerCase())];
-        return next.slice(0, 6);
-      });
+      if (targetPage === 1) {
+        setRecentSearches((prev) => {
+          const next = [term, ...prev.filter((item) => item.toLowerCase() !== term.toLowerCase())];
+          return next.slice(0, 6);
+        });
+      }
 
-      const cacheKey = `${filter}:${term.toLowerCase()}`;
+      const cacheKey = `${filter}:${targetPage}:${term.toLowerCase()}`;
       const cached = searchCacheRef.current.get(cacheKey);
       if (cached) {
         searchAbortRef.current?.abort();
         setSearchTracks(cached.tracks || []);
         setSearchBroadened(Boolean(cached.broadened));
+        setSearchHasMore(Boolean(cached.hasMore));
         setIsSearching(false);
         return;
       }
@@ -274,7 +283,7 @@ export default function App() {
 
       try {
         const res = await fetch(
-          `/api/search?q=${encodeURIComponent(term)}&type=${encodeURIComponent(filter)}`,
+          `/api/search?q=${encodeURIComponent(term)}&type=${encodeURIComponent(filter)}&page=${targetPage}`,
           { signal: controller.signal }
         );
         clearTimeout(timeoutId);
@@ -284,24 +293,27 @@ export default function App() {
             if (data.tracks?.length) searchCacheRef.current.set(cacheKey, data);
             setSearchTracks(data.tracks || []);
             setSearchBroadened(Boolean(data.broadened));
+            setSearchHasMore(Boolean(data.hasMore));
           }
           return;
         }
-        const fallback = await searchMusicDirect(term, filter);
+        const fallback = await searchMusicDirect(term, filter, targetPage);
         if (searchAbortRef.current === controller) {
           if (fallback.tracks?.length) searchCacheRef.current.set(cacheKey, fallback);
           setSearchTracks(fallback.tracks || []);
           setSearchBroadened(Boolean(fallback.broadened));
+          setSearchHasMore(Boolean(fallback.hasMore));
         }
       } catch {
         clearTimeout(timeoutId);
         if (searchAbortRef.current !== controller) return;
         try {
-          const fallback = await searchMusicDirect(term, filter);
+          const fallback = await searchMusicDirect(term, filter, targetPage);
           if (searchAbortRef.current === controller) {
             if (fallback.tracks?.length) searchCacheRef.current.set(cacheKey, fallback);
             setSearchTracks(fallback.tracks || []);
             setSearchBroadened(Boolean(fallback.broadened));
+            setSearchHasMore(Boolean(fallback.hasMore));
           }
         } catch {
           setSearchError('Search is temporarily unavailable. Please try again.');
@@ -354,15 +366,25 @@ export default function App() {
     setPlayRequestKey((k) => k + 1);
   };
 
+  const visibleSearchTracks = useMemo(
+    () => (fullLengthOnly ? searchTracks.filter((t) => t.isFullLength) : searchTracks),
+    [searchTracks, fullLengthOnly]
+  );
+
+  const visibleChartTracks = useMemo(
+    () => (fullLengthOnly ? chartTracks.filter((t) => t.isFullLength) : chartTracks),
+    [chartTracks, fullLengthOnly]
+  );
+
   // Active playlist for Prev / Next buttons in audio player
   const activePlaylist = useMemo(() => {
     let sourceList: MusicTrack[];
     if (activeTab === 'saved') sourceList = savedTracks;
     else if (activeTab === 'downloads') sourceList = downloadHistory.map((d) => d.track);
-    else if (activeTab === 'charts' || !submittedQuery) sourceList = chartTracks;
-    else sourceList = searchTracks;
+    else if (activeTab === 'charts' || !submittedQuery) sourceList = visibleChartTracks;
+    else sourceList = visibleSearchTracks;
     return sourceList.filter((t) => t.mediaKind === 'audio');
-  }, [activeTab, savedTracks, downloadHistory, chartTracks, searchTracks, submittedQuery]);
+  }, [activeTab, savedTracks, downloadHistory, visibleChartTracks, visibleSearchTracks, submittedQuery]);
 
   const currentIdx = currentAudio
     ? activePlaylist.findIndex((t) => t.key === currentAudio.key)
@@ -664,26 +686,41 @@ export default function App() {
               </p>
             </div>
 
-            {/* Charts button + quick search links (quiet typography, zero pill clutter) */}
+            {/* Charts button + Full length only toggle */}
             <div className="mt-4 flex flex-col items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const nextTab = activeTab === 'charts' ? 'search' : 'charts';
-                  setActiveTab(nextTab);
-                  if (nextTab === 'charts' && chartTracks.length === 0) {
-                    fetchCharts(chartGenre, mediaFilter);
-                  }
-                }}
-                className={`min-h-[40px] px-5 rounded-full border text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer ${
-                  activeTab === 'charts'
-                    ? 'bg-sky-600 border-sky-600 text-white'
-                    : 'bg-white dark:bg-[#162838] border-slate-200 dark:border-[#2a4256] text-sky-700 dark:text-sky-300 hover:border-sky-400/60'
-                }`}
-              >
-                <BarChart2 className="w-4 h-4" />
-                <span>Charts</span>
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const nextTab = activeTab === 'charts' ? 'search' : 'charts';
+                    setActiveTab(nextTab);
+                    if (nextTab === 'charts' && chartTracks.length === 0) {
+                      fetchCharts(chartGenre, mediaFilter);
+                    }
+                  }}
+                  className={`min-h-[40px] px-5 rounded-full border text-sm font-medium inline-flex items-center gap-2 transition-colors cursor-pointer ${
+                    activeTab === 'charts'
+                      ? 'bg-sky-600 border-sky-600 text-white'
+                      : 'bg-white dark:bg-[#162838] border-slate-200 dark:border-[#2a4256] text-sky-700 dark:text-sky-300 hover:border-sky-400/60'
+                  }`}
+                >
+                  <BarChart2 className="w-4 h-4" />
+                  <span>Charts</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setFullLengthOnly((prev) => !prev)}
+                  aria-pressed={fullLengthOnly}
+                  className={`min-h-[40px] px-4 rounded-full border text-sm font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer ${
+                    fullLengthOnly
+                      ? 'bg-sky-600 border-sky-600 text-white'
+                      : 'bg-white dark:bg-[#162838] border-slate-200 dark:border-[#2a4256] text-slate-700 dark:text-slate-200 hover:border-sky-400/60'
+                  }`}
+                >
+                  <span>Full length only</span>
+                </button>
+              </div>
 
               {activeTab === 'search' && (
                 <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
@@ -714,7 +751,7 @@ export default function App() {
 
         {/* TAB 1: Search Results (or Trending preview before first search) */}
         {activeTab === 'search' && (
-          <section className="mt-8 sm:mt-10" aria-live="polite">
+          <section ref={resultsTopRef} className="mt-8 sm:mt-10 scroll-mt-20" aria-live="polite">
             {submittedQuery ? (
               <>
                 <div className="mb-5">
@@ -725,11 +762,11 @@ export default function App() {
                     </h1>
                     {!isSearching && !searchError && (
                       <span className="text-sm text-slate-500 dark:text-slate-400 tabular-nums">
-                        {searchTracks.length} {searchTracks.length === 1 ? 'result' : 'results'}
+                        {visibleSearchTracks.length} {visibleSearchTracks.length === 1 ? 'result' : 'results'}
                       </span>
                     )}
                   </div>
-                  {!isSearching && !searchError && searchBroadened && searchTracks.length > 0 && (
+                  {!isSearching && !searchError && searchBroadened && visibleSearchTracks.length > 0 && (
                     <p className="mt-1.5 text-xs sm:text-sm text-slate-500 dark:text-slate-400">
                       No exact match found for every word — showing closest related African &amp; global tracks.
                     </p>
@@ -749,18 +786,101 @@ export default function App() {
                       Try again
                     </button>
                   </div>
-                ) : searchTracks.length === 0 ? (
-                  <div className="rounded-2xl border border-slate-200 dark:border-[#23384a] bg-white dark:bg-[#142534] p-10 text-center">
-                    <Music2 className="w-8 h-8 text-slate-400 mx-auto mb-3" />
-                    <p className="text-base font-medium text-slate-800 dark:text-slate-100">
-                      No matching tracks found
-                    </p>
-                    <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
-                      Try another artist name, song title, or switch the filter to All.
-                    </p>
+                ) : visibleSearchTracks.length === 0 ? (
+                  <div className="space-y-6">
+                    <div className="rounded-2xl border border-slate-200 dark:border-[#23384a] bg-white dark:bg-[#142534] p-10 text-center">
+                      <Music2 className="w-8 h-8 text-slate-400 mx-auto mb-3" />
+                      <p className="text-base font-medium text-slate-800 dark:text-slate-100">
+                        {fullLengthOnly && searchTracks.length > 0
+                          ? 'No full-length matches on this page'
+                          : 'No matching tracks found'}
+                      </p>
+                      <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
+                        {fullLengthOnly && searchTracks.length > 0
+                          ? `Found ${searchTracks.length} 30-second previews from Deezer or Apple Music.`
+                          : 'Try another artist name, song title, or switch the filter to All.'}
+                      </p>
+                      {fullLengthOnly && searchTracks.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setFullLengthOnly(false)}
+                          className="mt-4 px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold cursor-pointer"
+                        >
+                          Show all results
+                        </button>
+                      )}
+                    </div>
+                    {(searchPage > 1 || searchHasMore) && (
+                      <nav
+                        aria-label="Search results pagination"
+                        className="pt-2 flex items-center justify-between gap-4"
+                      >
+                        <button
+                          type="button"
+                          disabled={searchPage <= 1 || isSearching}
+                          onClick={() => {
+                            runSearch(submittedQuery, mediaFilter, searchPage - 1);
+                            resultsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="min-h-[42px] px-5 rounded-xl border border-slate-200 dark:border-[#24394b] bg-white dark:bg-[#0f1f2b] text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-sky-400/70 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-slate-200 dark:disabled:hover:border-[#24394b] transition-colors cursor-pointer"
+                        >
+                          Previous
+                        </button>
+                        <span className="text-sm font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          Page {searchPage}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={!searchHasMore || isSearching}
+                          onClick={() => {
+                            runSearch(submittedQuery, mediaFilter, searchPage + 1);
+                            resultsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="min-h-[42px] px-5 rounded-xl border border-slate-200 dark:border-[#24394b] bg-white dark:bg-[#0f1f2b] text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-sky-400/70 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-slate-200 dark:disabled:hover:border-[#24394b] transition-colors cursor-pointer"
+                        >
+                          Next
+                        </button>
+                      </nav>
+                    )}
                   </div>
                 ) : (
-                  renderTrackGrid(searchTracks)
+                  <>
+                    {renderTrackGrid(visibleSearchTracks)}
+                    {(searchPage > 1 || searchHasMore) && (
+                      <nav
+                        aria-label="Search results pagination"
+                        className="mt-8 pt-2 flex items-center justify-between gap-4"
+                      >
+                        <button
+                          type="button"
+                          disabled={searchPage <= 1 || isSearching}
+                          onClick={() => {
+                            runSearch(submittedQuery, mediaFilter, searchPage - 1);
+                            resultsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="min-h-[42px] px-5 rounded-xl border border-slate-200 dark:border-[#24394b] bg-white dark:bg-[#0f1f2b] text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-sky-400/70 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-slate-200 dark:disabled:hover:border-[#24394b] transition-colors cursor-pointer"
+                        >
+                          Previous
+                        </button>
+
+                        <span className="text-sm font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+                          Page {searchPage}
+                        </span>
+
+                        <button
+                          type="button"
+                          disabled={!searchHasMore || isSearching}
+                          onClick={() => {
+                            runSearch(submittedQuery, mediaFilter, searchPage + 1);
+                            resultsTopRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                          }}
+                          className="min-h-[42px] px-5 rounded-xl border border-slate-200 dark:border-[#24394b] bg-white dark:bg-[#0f1f2b] text-sm font-semibold text-slate-800 dark:text-slate-100 hover:border-sky-400/70 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:border-slate-200 dark:disabled:hover:border-[#24394b] transition-colors cursor-pointer"
+                        >
+                          Next
+                        </button>
+                      </nav>
+                    )}
+                  </>
                 )}
               </>
             ) : (
@@ -792,7 +912,7 @@ export default function App() {
                     </button>
                   </div>
                 ) : (
-                  renderTrackGrid(chartTracks, true)
+                  renderTrackGrid(visibleChartTracks, true)
                 )}
               </>
             )}
@@ -837,14 +957,14 @@ export default function App() {
                   Retry
                 </button>
               </div>
-            ) : chartTracks.length === 0 ? (
+            ) : visibleChartTracks.length === 0 ? (
               <div className="rounded-2xl border border-slate-200 dark:border-[#23384a] bg-white dark:bg-[#142534] p-10 text-center">
                 <p className="text-sm text-slate-500 dark:text-slate-400">
                   No chart entries available for this filter.
                 </p>
               </div>
             ) : (
-              renderTrackGrid(chartTracks, true)
+              renderTrackGrid(visibleChartTracks, true)
             )}
           </section>
         )}

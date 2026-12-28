@@ -30,6 +30,8 @@ export interface MusicTrack {
 export interface SearchResponse {
   query: string;
   type: SearchMediaFilter;
+  page?: number;
+  hasMore?: boolean;
   tracks: MusicTrack[];
   broadened?: boolean;
   broadenedFrom?: string;

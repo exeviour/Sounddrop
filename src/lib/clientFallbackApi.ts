@@ -100,7 +100,13 @@ function mapItunesClient(raw: Record<string, any>, isVideo: boolean): MusicTrack
   };
 }
 
-function fetchDeezerJsonp(term: string, limit = 14): Promise<MusicTrack[]> {
+interface ClientPagedTracks {
+  tracks: MusicTrack[];
+  hasMore: boolean;
+}
+
+function fetchDeezerJsonp(term: string, limit = 14, page = 1): Promise<ClientPagedTracks> {
+  const index = Math.max(0, (page - 1) * limit);
   return new Promise((resolve) => {
     const cbName = `__sd_dz_${Date.now()}_${Math.floor(Math.random() * 100000)}`;
     const script = document.createElement('script');
@@ -119,7 +125,7 @@ function fetchDeezerJsonp(term: string, limit = 14): Promise<MusicTrack[]> {
       if (settled) return;
       settled = true;
       cleanup();
-      resolve([]);
+      resolve({ tracks: [], hasMore: false });
     }, 3000);
 
     (window as unknown as Record<string, (data: any) => void>)[cbName] = (data: any) => {
@@ -127,20 +133,25 @@ function fetchDeezerJsonp(term: string, limit = 14): Promise<MusicTrack[]> {
       settled = true;
       clearTimeout(timer);
       cleanup();
-      const tracks = Array.isArray(data?.data)
-        ? data.data.map(mapDeezerClient).filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
-        : [];
-      resolve(tracks);
+      const rawList = Array.isArray(data?.data) ? data.data : [];
+      const tracks = rawList
+        .map(mapDeezerClient)
+        .filter((t: MusicTrack | null): t is MusicTrack => Boolean(t));
+      const total = Number(data?.total) || 0;
+      resolve({
+        tracks,
+        hasMore: total > index + rawList.length || Boolean(data?.next),
+      });
     };
 
-    script.src = `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}&output=jsonp&callback=${cbName}`;
+    script.src = `https://api.deezer.com/search?q=${encodeURIComponent(term)}&limit=${limit}&index=${index}&output=jsonp&callback=${cbName}`;
     script.async = true;
     script.onerror = () => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       cleanup();
-      resolve([]);
+      resolve({ tracks: [], hasMore: false });
     };
     document.head.appendChild(script);
   });
@@ -160,59 +171,74 @@ async function fetchJsonAbortable(url: string, timeoutMs = 3000): Promise<any | 
   }
 }
 
-async function fetchAudiusClient(term: string, limit = 6): Promise<MusicTrack[]> {
+async function fetchAudiusClient(term: string, limit = 6, page = 1): Promise<ClientPagedTracks> {
+  const offset = Math.max(0, (page - 1) * limit);
   const json = await fetchJsonAbortable(
-    `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(term)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}`,
+    `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(term)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}&offset=${offset}`,
     3000
   );
-  return Array.isArray(json?.data)
-    ? json.data.map(mapAudiusClient).filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
-    : [];
+  const rawList = Array.isArray(json?.data) ? json.data : [];
+  return {
+    tracks: rawList
+      .map(mapAudiusClient)
+      .filter((t: MusicTrack | null): t is MusicTrack => Boolean(t)),
+    hasMore: rawList.length >= limit,
+  };
 }
 
-async function fetchItunesClient(term: string, isVideo: boolean, limit = 10): Promise<MusicTrack[]> {
-  const regions = isVideo ? ['ZA', 'US'] : ['ZA', 'US'];
+async function fetchItunesClient(
+  term: string,
+  isVideo: boolean,
+  limit = 10,
+  page = 1
+): Promise<ClientPagedTracks> {
+  const offset = Math.max(0, (page - 1) * limit);
+  const regions = ['ZA', 'US'];
   const entity = isVideo ? 'musicVideo' : 'song';
   const media = isVideo ? 'musicVideo' : 'music';
 
   const batches = await Promise.all(
     regions.map(async (country) => {
       const json = await fetchJsonAbortable(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=${media}&entity=${entity}&limit=${limit}`,
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=${media}&entity=${entity}&limit=${limit}&offset=${offset}`,
         3000
       );
-      return Array.isArray(json?.results)
-        ? json.results
-            .map((r: Record<string, any>) => mapItunesClient(r, isVideo))
-            .filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
-        : [];
+      const rawList = Array.isArray(json?.results) ? json.results : [];
+      return {
+        rawCount: rawList.length,
+        tracks: rawList
+          .map((r: Record<string, any>) => mapItunesClient(r, isVideo))
+          .filter((t: MusicTrack | null): t is MusicTrack => Boolean(t)),
+      };
     })
   );
 
   const seen = new Set<string>();
   const merged: MusicTrack[] = [];
+  let hasMore = false;
   for (const batch of batches) {
-    for (const track of batch) {
+    if (batch.rawCount >= limit) hasMore = true;
+    for (const track of batch.tracks) {
       if (!seen.has(track.key)) {
         seen.add(track.key);
         merged.push(track);
       }
     }
   }
-  return merged;
+  return { tracks: merged, hasMore };
 }
 
-async function fetchDailymotionClient(term: string, limit = 10): Promise<MusicTrack[]> {
+async function fetchDailymotionClient(term: string, limit = 10, page = 1): Promise<ClientPagedTracks> {
   const words = term
     .toLowerCase()
     .split(/\s+/)
     .filter((w) => w.length >= 3);
 
   const json = await fetchJsonAbortable(
-    `https://api.dailymotion.com/videos?search=${encodeURIComponent(term)}&fields=id,title,duration,thumbnail_480_url,owner.screenname,url&limit=${Math.max(limit, 10)}`,
+    `https://api.dailymotion.com/videos?search=${encodeURIComponent(term)}&fields=id,title,duration,thumbnail_720_url,thumbnail_480_url,owner.screenname,url&limit=${Math.max(limit, 10)}&page=${page}`,
     3000
   );
-  if (!Array.isArray(json?.list)) return [];
+  if (!Array.isArray(json?.list)) return { tracks: [], hasMore: false };
 
   const tracks: MusicTrack[] = [];
   for (const raw of json.list) {
@@ -227,7 +253,10 @@ async function fetchDailymotionClient(term: string, limit = 10): Promise<MusicTr
     const hay = `${title} ${owner}`.toLowerCase();
     if (words.length > 0 && !words.some((w) => hay.includes(w))) continue;
 
-    const thumb = typeof raw?.thumbnail_480_url === 'string'
+    const thumb720 = typeof raw?.thumbnail_720_url === 'string'
+      ? raw.thumbnail_720_url.replace(/^http:\/\//, 'https://')
+      : '';
+    const thumb480 = typeof raw?.thumbnail_480_url === 'string'
       ? raw.thumbnail_480_url.replace(/^http:\/\//, 'https://')
       : '';
     const durationSec = Number(raw?.duration) || 0;
@@ -244,11 +273,11 @@ async function fetchDailymotionClient(term: string, limit = 10): Promise<MusicTr
       durationSec,
       previewDurationSec: durationSec,
       isFullLength: true,
-      artworkUrl: thumb,
-      artworkFallbackUrl: thumb,
+      artworkUrl: thumb720 || thumb480,
+      artworkFallbackUrl: thumb480 || thumb720,
       formatLabel: 'Video',
       fileExt: 'mp4',
-      streamUrl: `https://geo.dailymotion.com/player.html?video=${encodeURIComponent(id)}&autoplay=1`,
+      streamUrl: `/api/hls?id=${encodeURIComponent(id)}`,
       downloadUrl: '',
       externalUrl: typeof raw?.url === 'string' && raw.url.startsWith('http')
         ? raw.url
@@ -257,7 +286,7 @@ async function fetchDailymotionClient(term: string, limit = 10): Promise<MusicTr
     });
     if (tracks.length >= limit) break;
   }
-  return tracks;
+  return { tracks, hasMore: Boolean(json?.has_more) && json.list.length > 0 };
 }
 
 function mergeTracks(
@@ -281,40 +310,56 @@ function mergeTracks(
 
   const maxLen = Math.max(deezer.length, itunesAudio.length, audius.length, videoTracks.length);
   for (let i = 0; i < maxLen; i++) {
+    if (i < audius.length) push(audius[i]);
+    if (type !== 'audio' && i < videoTracks.length) push(videoTracks[i]);
     if (i < deezer.length) push(deezer[i]);
     if (i < itunesAudio.length) push(itunesAudio[i]);
-    if (i < audius.length) push(audius[i]);
-    if (type !== 'audio' && i < videoTracks.length && (type === 'video' || i < 4)) {
-      push(videoTracks[i]);
-    }
   }
-  return combined;
+  const fullLength = combined.filter((t) => t.isFullLength);
+  const previews = combined.filter((t) => !t.isFullLength);
+  return [...fullLength, ...previews];
 }
 
-async function runClientPass(q: string, type: SearchMediaFilter) {
+async function runClientPass(q: string, type: SearchMediaFilter, page = 1) {
+  const empty: ClientPagedTracks = { tracks: [], hasMore: false };
   const [deezer, audius, itunesAudio, itunesVideo, dailymotion] = await Promise.all([
-    type === 'video' ? Promise.resolve([]) : fetchDeezerJsonp(q, 14),
-    type === 'video' ? Promise.resolve([]) : fetchAudiusClient(q, 6),
-    type === 'video' ? Promise.resolve([]) : fetchItunesClient(q, false, 10),
-    type === 'audio' ? Promise.resolve([]) : fetchItunesClient(q, true, 8),
-    type === 'audio' ? Promise.resolve([]) : fetchDailymotionClient(q, type === 'video' ? 12 : 4),
+    type === 'video' ? Promise.resolve(empty) : fetchDeezerJsonp(q, 14, page),
+    type === 'video' ? Promise.resolve(empty) : fetchAudiusClient(q, 12, page),
+    type === 'video' ? Promise.resolve(empty) : fetchItunesClient(q, false, 10, page),
+    type === 'audio' ? Promise.resolve(empty) : fetchItunesClient(q, true, 8, page),
+    type === 'audio' ? Promise.resolve(empty) : fetchDailymotionClient(q, type === 'video' ? 16 : 8, page),
   ]);
 
   return {
-    deezer,
-    audius,
-    itunesAudio,
-    itunesVideo,
-    dailymotion,
-    combined: mergeTracks(type, deezer, audius, itunesAudio, [...itunesVideo, ...dailymotion]),
+    deezer: deezer.tracks,
+    audius: audius.tracks,
+    itunesAudio: itunesAudio.tracks,
+    itunesVideo: itunesVideo.tracks,
+    dailymotion: dailymotion.tracks,
+    hasMore:
+      deezer.hasMore ||
+      audius.hasMore ||
+      itunesAudio.hasMore ||
+      itunesVideo.hasMore ||
+      dailymotion.hasMore,
+    combined: mergeTracks(type, deezer.tracks, audius.tracks, itunesAudio.tracks, [
+      ...itunesVideo.tracks,
+      ...dailymotion.tracks,
+    ]),
   };
 }
 
-export async function searchMusicDirect(query: string, type: SearchMediaFilter): Promise<SearchResponse> {
+export async function searchMusicDirect(
+  query: string,
+  type: SearchMediaFilter,
+  rawPage = 1
+): Promise<SearchResponse> {
   const q = query.trim().slice(0, 120);
-  const first = await runClientPass(q, type);
+  const page = Math.min(Math.max(Math.floor(rawPage) || 1, 1), 10);
+  const first = await runClientPass(q, type, page);
 
   let tracks = first.combined;
+  let hasMore = first.hasMore && page < 10;
   let broadened = false;
   let sources = {
     deezer: first.deezer.length,
@@ -325,25 +370,26 @@ export async function searchMusicDirect(query: string, type: SearchMediaFilter):
   };
 
   const words = q.split(/\s+/).filter((w) => w.length >= 2);
-  if (tracks.length < 4 && words.length >= 2) {
+  if (page === 1 && tracks.length < 4 && words.length >= 2) {
     if (type === 'video') {
-      const dm = await fetchDailymotionClient(words[0], 10);
+      const dm = await fetchDailymotionClient(words[0], 10, 1);
       const seenKeys = new Set(tracks.map((t) => t.key));
-      for (const t of dm) {
+      for (const t of dm.tracks) {
         if (!seenKeys.has(t.key)) {
           seenKeys.add(t.key);
           tracks.push(t);
         }
       }
-      sources.dailymotion += dm.length;
-      if (dm.length > 0) broadened = true;
+      sources.dailymotion += dm.tracks.length;
+      if (dm.tracks.length > 0) broadened = true;
+      if (dm.hasMore && page < 10) hasMore = true;
     } else {
       const candidates =
         words.length >= 3
           ? [words.slice(0, 2).join(' '), `${words[0]} zimbabwe`]
           : [words[0], `${words[0]} zimbabwe`];
       const unique = [...new Set(candidates)].filter((c) => c.toLowerCase() !== q.toLowerCase());
-      const fallbacks = await Promise.all(unique.map((term) => runClientPass(term, type)));
+      const fallbacks = await Promise.all(unique.map((term) => runClientPass(term, type, 1)));
 
       const seenKeys = new Set(tracks.map((t) => t.key));
       const seenTitles = new Set(tracks.map((t) => `${t.mediaKind}:${normalizeTextKey(t.title, t.artist)}`));
@@ -391,6 +437,8 @@ export async function searchMusicDirect(query: string, type: SearchMediaFilter):
   return {
     query: q,
     type,
+    page,
+    hasMore,
     tracks,
     broadened,
     broadenedFrom: broadened ? q : undefined,
@@ -416,8 +464,9 @@ export async function fetchChartsDirect(genre: string, type: SearchMediaFilter):
     ? `https://api.audius.co/v1/tracks/trending?genre=${encodeURIComponent(preset.audiusGenre)}&app_name=${AUDIUS_APP_NAME}&limit=8`
     : `https://api.audius.co/v1/tracks/trending?app_name=${AUDIUS_APP_NAME}&limit=8`;
 
+  const empty: ClientPagedTracks = { tracks: [], hasMore: false };
   const [deezer, audius, itunesAudio, itunesVideo, dailymotion] = await Promise.all([
-    type === 'video' ? Promise.resolve([]) : fetchDeezerJsonp(preset.deezerTerm, 12),
+    type === 'video' ? Promise.resolve(empty) : fetchDeezerJsonp(preset.deezerTerm, 12, 1),
     type === 'video'
       ? Promise.resolve([])
       : fetchJsonAbortable(audiusUrl, 3000)
@@ -426,14 +475,17 @@ export async function fetchChartsDirect(genre: string, type: SearchMediaFilter):
               ? json.data.map(mapAudiusClient).filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
               : []
           ),
-    type === 'video' ? Promise.resolve([]) : fetchItunesClient(preset.itunesTerm, false, 10),
-    type === 'audio' ? Promise.resolve([]) : fetchItunesClient(preset.itunesTerm, true, 6),
-    type === 'audio' ? Promise.resolve([]) : fetchDailymotionClient(preset.itunesTerm, type === 'video' ? 10 : 3),
+    type === 'video' ? Promise.resolve(empty) : fetchItunesClient(preset.itunesTerm, false, 10, 1),
+    type === 'audio' ? Promise.resolve(empty) : fetchItunesClient(preset.itunesTerm, true, 6, 1),
+    type === 'audio' ? Promise.resolve(empty) : fetchDailymotionClient(preset.itunesTerm, type === 'video' ? 10 : 3, 1),
   ]);
 
   return {
     genre: genre in map ? genre : 'All',
     type,
-    tracks: mergeTracks(type, deezer, audius, itunesAudio, [...itunesVideo, ...dailymotion]),
+    tracks: mergeTracks(type, deezer.tracks, audius, itunesAudio.tracks, [
+      ...itunesVideo.tracks,
+      ...dailymotion.tracks,
+    ]),
   };
 }
