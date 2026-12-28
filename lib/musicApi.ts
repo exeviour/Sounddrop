@@ -4,7 +4,7 @@ import { Readable } from 'node:stream';
 const AUDIUS_APP_NAME = 'sounddrop';
 const USER_AGENT = 'SoundDropMusicApp/1.0';
 
-export type TrackSource = 'audius' | 'itunes' | 'deezer';
+export type TrackSource = 'audius' | 'itunes' | 'deezer' | 'dailymotion';
 export type SearchMediaType = 'all' | 'audio' | 'video';
 
 export interface NormalizedTrack {
@@ -42,6 +42,7 @@ export interface SearchApiResult {
     audius: number;
     itunesAudio: number;
     itunesVideo: number;
+    dailymotion: number;
   };
 }
 
@@ -370,6 +371,81 @@ async function queryItunesVideosMultiRegion(
   return merged;
 }
 
+function isValidDailymotionId(id: string): boolean {
+  return /^[a-zA-Z0-9]{4,20}$/.test(id);
+}
+
+async function queryDailymotionVideos(term: string, limit = 8): Promise<NormalizedTrack[]> {
+  const words = term
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.length >= 3);
+
+  try {
+    const json = await fetchJsonWithTimeout(
+      `https://api.dailymotion.com/videos?search=${encodeURIComponent(term)}&fields=id,title,duration,thumbnail_480_url,owner.screenname,url&limit=${Math.max(limit, 10)}`,
+      3000
+    );
+    if (!Array.isArray(json?.list)) return [];
+
+    const mapped: NormalizedTrack[] = [];
+    for (const raw of json.list) {
+      const id = typeof raw?.id === 'string' ? raw.id : '';
+      const title = typeof raw?.title === 'string' ? raw.title.trim() : '';
+      if (!id || !isValidDailymotionId(id) || !title) continue;
+
+      const owner =
+        typeof raw?.['owner.screenname'] === 'string' && raw['owner.screenname'].trim()
+          ? raw['owner.screenname'].trim()
+          : 'Dailymotion';
+      const hay = `${title} ${owner}`.toLowerCase();
+
+      if (words.length > 0 && !words.some((w) => hay.includes(w))) {
+        continue;
+      }
+
+      const thumb =
+        typeof raw?.thumbnail_480_url === 'string'
+          ? raw.thumbnail_480_url.replace(/^http:\/\//, 'https://')
+          : '';
+      const durationSec = Number(raw?.duration) || 0;
+      const pageUrl =
+        typeof raw?.url === 'string' && raw.url.startsWith('http')
+          ? raw.url
+          : `https://www.dailymotion.com/video/${id}`;
+
+      mapped.push({
+        key: `dailymotion:${id}`,
+        id,
+        source: 'dailymotion',
+        mediaKind: 'video',
+        title,
+        artist: owner,
+        album: 'Music Video',
+        genre: 'Video',
+        releaseYear: '',
+        durationSec,
+        previewDurationSec: durationSec,
+        isFullLength: true,
+        artworkUrl: thumb,
+        artworkFallbackUrl: thumb,
+        formatLabel: 'Video',
+        fileExt: 'mp4',
+        streamUrl: `https://geo.dailymotion.com/player.html?video=${encodeURIComponent(id)}&autoplay=1`,
+        downloadUrl: '',
+        externalUrl: pageUrl,
+        isDownloadableFlag: false,
+      });
+
+      if (mapped.length >= limit) break;
+    }
+
+    return mapped;
+  } catch {
+    return [];
+  }
+}
+
 function mergeSearchResults(
   type: SearchMediaType,
   deezerTracks: NormalizedTrack[],
@@ -410,24 +486,30 @@ function mergeSearchResults(
 }
 
 async function executeSearchPass(q: string, type: SearchMediaType) {
-  const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks] = await Promise.all([
-    type === 'video' ? Promise.resolve([]) : queryDeezerTracks(q, 14),
-    type === 'video' ? Promise.resolve([]) : queryAudiusTracks(q, 6),
-    type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(q, 10),
-    type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(q, 6, type === 'video'),
-  ]);
+  const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks, dailymotionTracks] =
+    await Promise.all([
+      type === 'video' ? Promise.resolve([]) : queryDeezerTracks(q, 14),
+      type === 'video' ? Promise.resolve([]) : queryAudiusTracks(q, 6),
+      type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(q, 10),
+      type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(q, 8, type === 'video'),
+      type === 'audio'
+        ? Promise.resolve([])
+        : queryDailymotionVideos(q, type === 'video' ? 12 : 4),
+    ]);
 
+  const videoTracks = [...itunesVideoTracks, ...dailymotionTracks];
   return {
     deezerTracks,
     audiusTracks,
     itunesAudioTracks,
     itunesVideoTracks,
+    dailymotionTracks,
     combined: mergeSearchResults(
       type,
       deezerTracks,
       audiusTracks,
       itunesAudioTracks,
-      itunesVideoTracks
+      videoTracks
     ),
   };
 }
@@ -448,87 +530,104 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
     audius: firstPass.audiusTracks.length,
     itunesAudio: firstPass.itunesAudioTracks.length,
     itunesVideo: firstPass.itunesVideoTracks.length,
+    dailymotion: firstPass.dailymotionTracks.length,
   };
 
-  // Lightweight Pass 2 fallback: only query Deezer + iTunes ZA for the 2 strongest sub-terms
+  // Lightweight Pass 2 fallback for multi-word queries
   const words = q.split(/\s+/).filter((w) => w.length >= 2);
-  if (tracks.length < 4 && words.length >= 2 && type !== 'video') {
-    const candidates =
-      words.length >= 3
-        ? [words.slice(0, 2).join(' '), `${words[0]} zimbabwe`]
-        : [words[0], `${words[0]} zimbabwe`];
-
-    const uniqueCandidates = [...new Set(candidates)].filter(
-      (c) => c.toLowerCase() !== q.toLowerCase()
-    );
-
-    const fallbackResults = await Promise.all(
-      uniqueCandidates.map(async (term) => {
-        const [dz, it] = await Promise.all([
-          queryDeezerTracks(term, 10),
-          fetchJsonWithTimeout(
-            `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=ZA&media=music&entity=song&limit=10`,
-            2500
-          )
-            .then((json) =>
-              Array.isArray(json?.results)
-                ? json.results
-                    .map(mapItunesAudio)
-                    .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
-                : []
-            )
-            .catch(() => [] as NormalizedTrack[]),
-        ]);
-        return {
-          deezerTracks: dz,
-          itunesAudioTracks: it,
-          combined: mergeSearchResults(type, dz, [], it, []),
-        };
-      })
-    );
-
-    const seenKeys = new Set(tracks.map((t) => t.key));
-    const seenTitles = new Set(
-      tracks.map((t) => `${t.mediaKind}:${normalizeTextKey(t.title, t.artist)}`)
-    );
-
-    const extra: NormalizedTrack[] = [];
-    for (const batch of fallbackResults) {
-      for (const track of batch.combined) {
-        const norm = `${track.mediaKind}:${normalizeTextKey(track.title, track.artist)}`;
-        if (seenKeys.has(track.key) || seenTitles.has(norm)) continue;
-        seenKeys.add(track.key);
-        seenTitles.add(norm);
-        extra.push(track);
-      }
-      sources = {
-        deezer: sources.deezer + batch.deezerTracks.length,
-        audius: sources.audius,
-        itunesAudio: sources.itunesAudio + batch.itunesAudioTracks.length,
-        itunesVideo: sources.itunesVideo,
-      };
-    }
-
-    if (extra.length > 0) {
-      const lowerWords = words.map((w) => w.toLowerCase());
-      const scoreTrack = (t: NormalizedTrack) => {
-        const hayTitle = t.title.toLowerCase();
-        const hayArtist = t.artist.toLowerCase();
-        const hayAlbum = t.album.toLowerCase();
-        let score = 0;
-        for (const w of lowerWords) {
-          if (hayArtist.includes(w)) score += 4;
-          if (hayTitle.includes(w)) score += 3;
-          if (hayAlbum.includes(w)) score += 1;
+  if (tracks.length < 4 && words.length >= 2) {
+    if (type === 'video') {
+      const dmFallback = await queryDailymotionVideos(words[0], 10);
+      if (dmFallback.length > 0) {
+        const seenKeys = new Set(tracks.map((t) => t.key));
+        for (const t of dmFallback) {
+          if (!seenKeys.has(t.key)) {
+            seenKeys.add(t.key);
+            tracks.push(t);
+          }
         }
-        return score;
-      };
-      extra.sort((a, b) => scoreTrack(b) - scoreTrack(a));
-      tracks = [...tracks, ...extra.filter((t) => scoreTrack(t) > 0 || tracks.length === 0)].slice(0, 32);
-      if (tracks.length === 0) {
-        tracks = extra.slice(0, 12);
+        sources.dailymotion += dmFallback.length;
+        broadened = true;
       }
-      broadened = true;
+    } else {
+      const candidates =
+        words.length >= 3
+          ? [words.slice(0, 2).join(' '), `${words[0]} zimbabwe`]
+          : [words[0], `${words[0]} zimbabwe`];
+
+      const uniqueCandidates = [...new Set(candidates)].filter(
+        (c) => c.toLowerCase() !== q.toLowerCase()
+      );
+
+      const fallbackResults = await Promise.all(
+        uniqueCandidates.map(async (term) => {
+          const [dz, it] = await Promise.all([
+            queryDeezerTracks(term, 10),
+            fetchJsonWithTimeout(
+              `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=ZA&media=music&entity=song&limit=10`,
+              2500
+            )
+              .then((json) =>
+                Array.isArray(json?.results)
+                  ? json.results
+                      .map(mapItunesAudio)
+                      .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
+                  : []
+              )
+              .catch(() => [] as NormalizedTrack[]),
+          ]);
+          return {
+            deezerTracks: dz,
+            itunesAudioTracks: it,
+            combined: mergeSearchResults(type, dz, [], it, []),
+          };
+        })
+      );
+
+      const seenKeys = new Set(tracks.map((t) => t.key));
+      const seenTitles = new Set(
+        tracks.map((t) => `${t.mediaKind}:${normalizeTextKey(t.title, t.artist)}`)
+      );
+
+      const extra: NormalizedTrack[] = [];
+      for (const batch of fallbackResults) {
+        for (const track of batch.combined) {
+          const norm = `${track.mediaKind}:${normalizeTextKey(track.title, track.artist)}`;
+          if (seenKeys.has(track.key) || seenTitles.has(norm)) continue;
+          seenKeys.add(track.key);
+          seenTitles.add(norm);
+          extra.push(track);
+        }
+        sources = {
+          deezer: sources.deezer + batch.deezerTracks.length,
+          audius: sources.audius,
+          itunesAudio: sources.itunesAudio + batch.itunesAudioTracks.length,
+          itunesVideo: sources.itunesVideo,
+          dailymotion: sources.dailymotion,
+        };
+      }
+
+      if (extra.length > 0) {
+        const lowerWords = words.map((w) => w.toLowerCase());
+        const scoreTrack = (t: NormalizedTrack) => {
+          const hayTitle = t.title.toLowerCase();
+          const hayArtist = t.artist.toLowerCase();
+          const hayAlbum = t.album.toLowerCase();
+          let score = 0;
+          for (const w of lowerWords) {
+            if (hayArtist.includes(w)) score += 4;
+            if (hayTitle.includes(w)) score += 3;
+            if (hayAlbum.includes(w)) score += 1;
+          }
+          return score;
+        };
+        extra.sort((a, b) => scoreTrack(b) - scoreTrack(a));
+        tracks = [...tracks, ...extra.filter((t) => scoreTrack(t) > 0 || tracks.length === 0)].slice(0, 32);
+        if (tracks.length === 0) {
+          tracks = extra.slice(0, 12);
+        }
+        broadened = true;
+      }
     }
   }
 
@@ -607,29 +706,31 @@ export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): P
     ? `https://api.audius.co/v1/tracks/trending?genre=${encodeURIComponent(preset.audiusGenre)}&app_name=${AUDIUS_APP_NAME}&limit=8`
     : `https://api.audius.co/v1/tracks/trending?app_name=${AUDIUS_APP_NAME}&limit=8`;
 
-  const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks] = await Promise.all([
-    type === 'video' ? Promise.resolve([]) : queryDeezerTracks(preset.deezerTerm, 12),
-    type === 'video'
-      ? Promise.resolve([])
-      : fetchJsonWithTimeout(audiusUrl, 3000)
-          .then((json) =>
-            Array.isArray(json?.data)
-              ? json.data
-                  .map(mapAudiusTrack)
-                  .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
-              : []
-          )
-          .catch(() => [] as NormalizedTrack[]),
-    type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(preset.itunesTerm, 10),
-    type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(preset.itunesTerm, 6, type === 'video'),
-  ]);
+  const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks, dailymotionTracks] =
+    await Promise.all([
+      type === 'video' ? Promise.resolve([]) : queryDeezerTracks(preset.deezerTerm, 12),
+      type === 'video'
+        ? Promise.resolve([])
+        : fetchJsonWithTimeout(audiusUrl, 3000)
+            .then((json) =>
+              Array.isArray(json?.data)
+                ? json.data
+                    .map(mapAudiusTrack)
+                    .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
+                : []
+            )
+            .catch(() => [] as NormalizedTrack[]),
+      type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(preset.itunesTerm, 10),
+      type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(preset.itunesTerm, 6, type === 'video'),
+      type === 'audio' ? Promise.resolve([]) : queryDailymotionVideos(preset.itunesTerm, type === 'video' ? 10 : 3),
+    ]);
 
   const tracks = mergeSearchResults(
     type,
     deezerTracks,
     audiusTracks,
     itunesAudioTracks,
-    itunesVideoTracks
+    [...itunesVideoTracks, ...dailymotionTracks]
   );
 
   const result: ChartsApiResult = {

@@ -18,6 +18,8 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
     return () => document.removeEventListener('keydown', handleEscape);
   }, [onClose]);
 
+  const isEmbed = track.source === 'dailymotion';
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-sm p-4"
@@ -36,7 +38,10 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
               {track.title}
             </h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-              {track.artist} · {formatDuration(track.durationSec)} · MP4 30s preview
+              {track.artist}
+              {track.durationSec > 0 ? ` · ${formatDuration(track.durationSec)}` : ''}
+              {' · '}
+              {isEmbed ? 'Full video (Dailymotion)' : 'MP4 30s preview'}
             </p>
           </div>
           <button
@@ -50,14 +55,24 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
         </div>
 
         <div className="bg-black aspect-video w-full">
-          <video
-            src={track.streamUrl}
-            poster={track.artworkUrl || undefined}
-            controls
-            autoPlay
-            playsInline
-            className="w-full h-full object-contain"
-          />
+          {isEmbed ? (
+            <iframe
+              src={track.streamUrl}
+              title={track.title}
+              allow="autoplay; fullscreen; picture-in-picture; web-share"
+              allowFullScreen
+              className="w-full h-full border-0"
+            />
+          ) : (
+            <video
+              src={track.streamUrl}
+              poster={track.artworkUrl || undefined}
+              controls
+              autoPlay
+              playsInline
+              className="w-full h-full object-contain"
+            />
+          )}
         </div>
 
         <div className="px-4 py-3 flex items-center justify-between gap-3">
@@ -68,16 +83,29 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
             className="inline-flex items-center gap-1.5 text-sm text-slate-600 dark:text-slate-300 hover:text-sky-600 dark:hover:text-sky-400"
           >
             <ExternalLink className="w-4 h-4" />
-            <span>View on Apple Music</span>
+            <span>{isEmbed ? 'Open on Dailymotion' : 'View on Apple Music'}</span>
           </a>
-          <button
-            type="button"
-            onClick={() => onDownload(track)}
-            className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
-          >
-            <Download className="w-4 h-4" />
-            <span>Download MP4</span>
-          </button>
+
+          {isEmbed ? (
+            <a
+              href={track.externalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            >
+              <ExternalLink className="w-4 h-4" />
+              <span>Watch on Dailymotion</span>
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onDownload(track)}
+              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+              <span>Download MP4</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -1,4 +1,4 @@
-export type TrackSource = 'audius' | 'itunes' | 'deezer';
+export type TrackSource = 'audius' | 'itunes' | 'deezer' | 'dailymotion';
 export type MediaKind = 'audio' | 'video';
 export type SearchMediaFilter = 'all' | 'audio' | 'video';
 export type AppTab = 'search' | 'charts' | 'saved' | 'downloads';
@@ -18,10 +18,10 @@ export interface MusicTrack {
   isFullLength: boolean;
   artworkUrl: string;
   artworkFallbackUrl: string;
-  formatLabel: string; // e.g., 'MP3' | 'M4A' | 'MP4'
+  formatLabel: string; // e.g., 'MP3' | 'M4A' | 'MP4' | 'Video'
   fileExt: string; // 'mp3' | 'm4a' | 'mp4'
-  streamUrl: string; // relative '/api/stream?...'
-  downloadUrl: string; // relative '/api/download?...'
+  streamUrl: string; // relative '/api/stream?...' or direct HTTPS URL
+  downloadUrl: string; // relative '/api/download?...' or direct HTTPS URL (empty when stream-only)
   externalUrl: string;
   playCount?: number;
   isDownloadableFlag?: boolean;
@@ -38,6 +38,7 @@ export interface SearchResponse {
     audius: number;
     itunesAudio: number;
     itunesVideo: number;
+    dailymotion?: number;
   };
 }
 

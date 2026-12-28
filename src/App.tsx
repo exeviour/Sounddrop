@@ -400,6 +400,11 @@ export default function App() {
 
   const handleDownload = useCallback(
     async (track: MusicTrack) => {
+      if (track.source === 'dailymotion' || !track.downloadUrl) {
+        setActiveVideo(track);
+        showToast('Streaming full video via Dailymotion.');
+        return;
+      }
       if (
         downloadProgressMap[track.key] !== undefined &&
         downloadProgressMap[track.key] < 100

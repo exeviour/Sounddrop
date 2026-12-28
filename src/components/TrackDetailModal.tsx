@@ -180,54 +180,73 @@ export function TrackDetailModal({
         <div className="px-5 py-4 border-t border-slate-200 dark:border-[#223749] space-y-3">
           <div>
             <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              Download formats
+              {track.source === 'dailymotion' ? 'Video playback' : 'Download formats'}
             </h3>
             <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
-              {track.isFullLength
-                ? 'Full-length audio stream provided by Audius.'
-                : track.source === 'deezer'
-                  ? '30-second MP3 preview stream provided by Deezer.'
-                  : 'Official 30-second preview stream provided by Apple Music.'}
+              {track.source === 'dailymotion'
+                ? 'Full-length music video streamed via Dailymotion.'
+                : track.isFullLength
+                  ? 'Full-length audio stream provided by Audius.'
+                  : track.source === 'deezer'
+                    ? '30-second MP3 preview stream provided by Deezer.'
+                    : 'Official 30-second preview stream provided by Apple Music.'}
             </p>
           </div>
 
-          <button
-            type="button"
-            onClick={() => onDownloadOriginal(track)}
-            disabled={isDownloading}
-            className="w-full p-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:cursor-wait"
-          >
-            <div className="text-left min-w-0">
-              <p className="text-sm font-semibold">
-                {track.mediaKind === 'video'
-                  ? 'MP4 Music Video'
-                  : `${track.formatLabel} Audio (Original)`}
-              </p>
-              <p className="text-xs text-sky-100">
-                {track.isFullLength
-                  ? `Full track · ${formatDuration(track.durationSec)}`
-                  : '30-second preview · fast download'}
-              </p>
-            </div>
-            <span className="shrink-0 inline-flex items-center gap-1.5 text-sm font-semibold tabular-nums">
-              {isDownloading ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  {downloadProgress && downloadProgress > 0 ? `${downloadProgress}%` : '...'}
-                </>
-              ) : isDone ? (
-                <>
-                  <Check className="w-4 h-4" />
-                  Saved
-                </>
-              ) : (
-                <>
-                  <Download className="w-4 h-4" />
-                  Save
-                </>
-              )}
-            </span>
-          </button>
+          {track.source === 'dailymotion' ? (
+            <a
+              href={track.externalUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full p-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between gap-3 transition-colors"
+            >
+              <div className="text-left min-w-0">
+                <p className="text-sm font-semibold">Watch full video on Dailymotion</p>
+                <p className="text-xs text-sky-100">
+                  {track.durationSec > 0 ? `Duration · ${formatDuration(track.durationSec)}` : 'Full video stream'}
+                </p>
+              </div>
+              <ExternalLink className="w-4 h-4 shrink-0" />
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onDownloadOriginal(track)}
+              disabled={isDownloading}
+              className="w-full p-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between gap-3 transition-colors cursor-pointer disabled:cursor-wait"
+            >
+              <div className="text-left min-w-0">
+                <p className="text-sm font-semibold">
+                  {track.mediaKind === 'video'
+                    ? 'MP4 Music Video'
+                    : `${track.formatLabel} Audio (Original)`}
+                </p>
+                <p className="text-xs text-sky-100">
+                  {track.isFullLength
+                    ? `Full track · ${formatDuration(track.durationSec)}`
+                    : '30-second preview · fast download'}
+                </p>
+              </div>
+              <span className="shrink-0 inline-flex items-center gap-1.5 text-sm font-semibold tabular-nums">
+                {isDownloading ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    {downloadProgress && downloadProgress > 0 ? `${downloadProgress}%` : '...'}
+                  </>
+                ) : isDone ? (
+                  <>
+                    <Check className="w-4 h-4" />
+                    Saved
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-4 h-4" />
+                    Save
+                  </>
+                )}
+              </span>
+            </button>
+          )}
 
           {track.mediaKind === 'audio' && (
             <button

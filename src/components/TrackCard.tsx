@@ -178,35 +178,47 @@ export function TrackCard({
           )}
         </button>
 
-        <button
-          type="button"
-          onClick={() => onDownload(track)}
-          disabled={isDownloading}
-          className={`flex-1 min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer disabled:cursor-wait ${
-            isDone
-              ? 'bg-emerald-600 text-white hover:bg-emerald-700'
-              : 'bg-sky-600 text-white hover:bg-sky-700 active:scale-[0.99]'
-          }`}
-        >
-          {isDownloading ? (
-            <>
-              <Loader2 className="w-4 h-4 animate-spin" />
-              <span className="tabular-nums">
-                {downloadProgress && downloadProgress > 0 ? `${downloadProgress}%` : 'Saving...'}
-              </span>
-            </>
-          ) : isDone ? (
-            <>
-              <Check className="w-4 h-4" />
-              <span>Saved</span>
-            </>
-          ) : (
-            <>
-              <Download className="w-4 h-4" />
-              <span>Download</span>
-            </>
-          )}
-        </button>
+        {track.source === 'dailymotion' ? (
+          <a
+            href={track.externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex-1 min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap bg-sky-600 text-white hover:bg-sky-700"
+          >
+            <ExternalLink className="w-4 h-4" />
+            <span>Open Video</span>
+          </a>
+        ) : (
+          <button
+            type="button"
+            onClick={() => onDownload(track)}
+            disabled={isDownloading}
+            className={`flex-1 min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer disabled:cursor-wait ${
+              isDone
+                ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                : 'bg-sky-600 text-white hover:bg-sky-700 active:scale-[0.99]'
+            }`}
+          >
+            {isDownloading ? (
+              <>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span className="tabular-nums">
+                  {downloadProgress && downloadProgress > 0 ? `${downloadProgress}%` : 'Saving...'}
+                </span>
+              </>
+            ) : isDone ? (
+              <>
+                <Check className="w-4 h-4" />
+                <span>Saved</span>
+              </>
+            ) : (
+              <>
+                <Download className="w-4 h-4" />
+                <span>Download</span>
+              </>
+            )}
+          </button>
+        )}
 
         <div className="relative shrink-0" ref={menuRef}>
           <button
@@ -288,7 +300,9 @@ export function TrackCard({
                     ? 'Audius'
                     : track.source === 'deezer'
                       ? 'Deezer'
-                      : 'Apple Music'}
+                      : track.source === 'dailymotion'
+                        ? 'Dailymotion'
+                        : 'Apple Music'}
                 </span>
               </a>
             </div>
