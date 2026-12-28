@@ -194,20 +194,19 @@ export function TrackDetailModal({
           </div>
 
           {track.source === 'dailymotion' ? (
-            <a
-              href={track.externalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full p-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between gap-3 transition-colors"
+            <button
+              type="button"
+              onClick={() => onPlay(track)}
+              className="w-full p-3.5 rounded-xl bg-sky-600 hover:bg-sky-700 text-white flex items-center justify-between gap-3 transition-colors cursor-pointer"
             >
               <div className="text-left min-w-0">
-                <p className="text-sm font-semibold">Watch full video on Dailymotion</p>
+                <p className="text-sm font-semibold">Watch full video in SoundDrop</p>
                 <p className="text-xs text-sky-100">
-                  {track.durationSec > 0 ? `Duration · ${formatDuration(track.durationSec)}` : 'Full video stream'}
+                  {track.durationSec > 0 ? `Duration · ${formatDuration(track.durationSec)}` : 'Full video stream'} · streaming only (no direct MP4 file)
                 </p>
               </div>
-              <ExternalLink className="w-4 h-4 shrink-0" />
-            </a>
+              <Play className="w-4 h-4 fill-current shrink-0" />
+            </button>
           ) : (
             <button
               type="button"

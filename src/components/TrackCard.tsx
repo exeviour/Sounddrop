@@ -179,15 +179,14 @@ export function TrackCard({
         </button>
 
         {track.source === 'dailymotion' ? (
-          <a
-            href={track.externalUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex-1 min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap bg-sky-600 text-white hover:bg-sky-700"
+          <button
+            type="button"
+            onClick={() => onOpenDetail(track)}
+            className="flex-1 min-h-[42px] px-4 rounded-xl text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap bg-sky-600 text-white hover:bg-sky-700 cursor-pointer"
           >
-            <ExternalLink className="w-4 h-4" />
-            <span>Open Video</span>
-          </a>
+            <MoreHorizontal className="w-4 h-4" />
+            <span>Details</span>
+          </button>
         ) : (
           <button
             type="button"

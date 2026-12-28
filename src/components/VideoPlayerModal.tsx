@@ -87,15 +87,13 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
           </a>
 
           {isEmbed ? (
-            <a
-              href={track.externalUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors"
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
             >
-              <ExternalLink className="w-4 h-4" />
-              <span>Watch on Dailymotion</span>
-            </a>
+              <span>Done</span>
+            </button>
           ) : (
             <button
               type="button"
