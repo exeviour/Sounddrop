@@ -32,6 +32,7 @@ import { TrackDetailModal } from './components/TrackDetailModal.tsx';
 import { InfoModal } from './components/InfoModal.tsx';
 import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { usePWAInstall } from './hooks/usePWAInstall.ts';
+import { fetchChartsDirect, searchMusicDirect } from './lib/clientFallbackApi.ts';
 
 const STORAGE_THEME = 'sounddrop-theme';
 const STORAGE_SAVED = 'sounddrop-saved';
@@ -173,7 +174,7 @@ export default function App() {
     [savedTracks]
   );
 
-  // Fetch charts
+  // Fetch charts (tries backend proxy first, falls back to direct browser APIs if /api/* is unavailable)
   const fetchCharts = useCallback(async (genre: string, filter: SearchMediaFilter) => {
     setIsLoadingCharts(true);
     setChartsError('');
@@ -181,11 +182,20 @@ export default function App() {
       const res = await fetch(
         `/api/charts?genre=${encodeURIComponent(genre)}&type=${encodeURIComponent(filter)}`
       );
-      if (!res.ok) throw new Error('Failed to load charts');
-      const data = (await res.json()) as ChartsResponse;
-      setChartTracks(data.tracks || []);
+      if (res.ok) {
+        const data = (await res.json()) as ChartsResponse;
+        setChartTracks(data.tracks || []);
+        return;
+      }
+      const fallback = await fetchChartsDirect(genre, filter);
+      setChartTracks(fallback.tracks || []);
     } catch {
-      setChartsError('Could not load charts right now. Check your connection and try again.');
+      try {
+        const fallback = await fetchChartsDirect(genre, filter);
+        setChartTracks(fallback.tracks || []);
+      } catch {
+        setChartsError('Could not load charts right now. Check your connection and try again.');
+      }
     } finally {
       setIsLoadingCharts(false);
     }
@@ -196,7 +206,7 @@ export default function App() {
     fetchCharts('All', 'all');
   }, [fetchCharts]);
 
-  // Perform search
+  // Perform search (tries backend proxy first, falls back to direct browser APIs if /api/* is unavailable)
   const runSearch = useCallback(
     async (rawTerm: string, filter: SearchMediaFilter = mediaFilter) => {
       const term = rawTerm.trim();
@@ -218,12 +228,23 @@ export default function App() {
         const res = await fetch(
           `/api/search?q=${encodeURIComponent(term)}&type=${encodeURIComponent(filter)}`
         );
-        if (!res.ok) throw new Error('Search request failed');
-        const data = (await res.json()) as SearchResponse;
-        setSearchTracks(data.tracks || []);
-        setSearchBroadened(Boolean(data.broadened));
+        if (res.ok) {
+          const data = (await res.json()) as SearchResponse;
+          setSearchTracks(data.tracks || []);
+          setSearchBroadened(Boolean(data.broadened));
+          return;
+        }
+        const fallback = await searchMusicDirect(term, filter);
+        setSearchTracks(fallback.tracks || []);
+        setSearchBroadened(Boolean(fallback.broadened));
       } catch {
-        setSearchError('Search is temporarily unavailable. Please try again.');
+        try {
+          const fallback = await searchMusicDirect(term, filter);
+          setSearchTracks(fallback.tracks || []);
+          setSearchBroadened(Boolean(fallback.broadened));
+        } catch {
+          setSearchError('Search is temporarily unavailable. Please try again.');
+        }
       } finally {
         setIsSearching(false);
       }

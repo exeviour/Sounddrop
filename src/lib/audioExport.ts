@@ -56,9 +56,29 @@ export async function downloadTrackStream(
   onProgress?: (pct: number) => void
 ): Promise<{ fileName: string; sizeBytes: number }> {
   const fileName = sanitizeFileName(`${track.artist} - ${track.title}`, track.fileExt);
-  const url = `${track.downloadUrl}&filename=${encodeURIComponent(fileName)}`;
+  const isProxyUrl = track.downloadUrl.startsWith('/api/');
+  const url = isProxyUrl
+    ? `${track.downloadUrl}&filename=${encodeURIComponent(fileName)}`
+    : track.downloadUrl;
 
-  const response = await fetch(url);
+  let response: Response;
+  try {
+    response = await fetch(url);
+  } catch {
+    if (!isProxyUrl) {
+      const anchor = document.createElement('a');
+      anchor.href = url;
+      anchor.download = fileName;
+      anchor.target = '_blank';
+      anchor.rel = 'noopener noreferrer';
+      document.body.appendChild(anchor);
+      anchor.click();
+      document.body.removeChild(anchor);
+      onProgress?.(100);
+      return { fileName, sizeBytes: 0 };
+    }
+    throw new Error('Download failed');
+  }
   if (!response.ok) {
     throw new Error(`Download failed (${response.status})`);
   }
