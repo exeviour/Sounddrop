@@ -120,7 +120,7 @@ function fetchDeezerJsonp(term: string, limit = 16): Promise<MusicTrack[]> {
       settled = true;
       cleanup();
       resolve([]);
-    }, 6000);
+    }, 3000);
 
     (window as unknown as Record<string, (data: any) => void>)[cbName] = (data: any) => {
       if (settled) return;
@@ -146,42 +146,46 @@ function fetchDeezerJsonp(term: string, limit = 16): Promise<MusicTrack[]> {
   });
 }
 
-async function fetchAudiusClient(term: string, limit = 8): Promise<MusicTrack[]> {
+async function fetchJsonAbortable(url: string, timeoutMs = 3000): Promise<any | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(
-      `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(term)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}`
-    );
-    if (!res.ok) return [];
-    const json = await res.json();
-    return Array.isArray(json?.data)
-      ? json.data.map(mapAudiusClient).filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
-      : [];
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return null;
+    return await res.json();
   } catch {
-    return [];
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
+async function fetchAudiusClient(term: string, limit = 6): Promise<MusicTrack[]> {
+  const json = await fetchJsonAbortable(
+    `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(term)}&app_name=${AUDIUS_APP_NAME}&limit=${limit}`,
+    3000
+  );
+  return Array.isArray(json?.data)
+    ? json.data.map(mapAudiusClient).filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
+    : [];
+}
+
 async function fetchItunesClient(term: string, isVideo: boolean, limit = 10): Promise<MusicTrack[]> {
-  const regions = isVideo ? ['ZA', 'US'] : ['ZA', 'ZW', 'US'];
+  const regions = isVideo ? ['ZA'] : ['ZA', 'US'];
   const entity = isVideo ? 'musicVideo' : 'song';
   const media = isVideo ? 'musicVideo' : 'music';
 
   const batches = await Promise.all(
     regions.map(async (country) => {
-      try {
-        const res = await fetch(
-          `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=${media}&entity=${entity}&limit=${limit}`
-        );
-        if (!res.ok) return [];
-        const json = await res.json();
-        return Array.isArray(json?.results)
-          ? json.results
-              .map((r: Record<string, any>) => mapItunesClient(r, isVideo))
-              .filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
-          : [];
-      } catch {
-        return [];
-      }
+      const json = await fetchJsonAbortable(
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=${media}&entity=${entity}&limit=${limit}`,
+        3000
+      );
+      return Array.isArray(json?.results)
+        ? json.results
+            .map((r: Record<string, any>) => mapItunesClient(r, isVideo))
+            .filter((t: MusicTrack | null): t is MusicTrack => Boolean(t))
+        : [];
     })
   );
 

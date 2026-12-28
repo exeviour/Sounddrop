@@ -9,7 +9,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const result = await fetchChartsCatalog(genre, type);
     res.statusCode = 200;
     res.setHeader('Content-Type', 'application/json; charset=utf-8');
-    res.setHeader('Cache-Control', 's-maxage=300, stale-while-revalidate=600');
+    res.setHeader('Cache-Control', 'public, s-maxage=300, stale-while-revalidate=600');
     res.end(JSON.stringify(result));
   } catch {
     res.statusCode = 502;

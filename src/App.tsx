@@ -121,6 +121,10 @@ export default function App() {
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const searchCacheRef = useRef<Map<string, SearchResponse>>(new Map());
+  const chartsCacheRef = useRef<Map<string, ChartsResponse>>(new Map());
+  const searchAbortRef = useRef<AbortController | null>(null);
+  const chartsAbortRef = useRef<AbortController | null>(null);
   const { isInstallable, isInstalled, isIOS, install: triggerPwaInstall } = usePWAInstall();
 
   const showToast = useCallback((message: string) => {
@@ -174,30 +178,58 @@ export default function App() {
     [savedTracks]
   );
 
-  // Fetch charts (tries backend proxy first, falls back to direct browser APIs if /api/* is unavailable)
+  // Fetch charts with session cache, cancellation, and fast direct fallback
   const fetchCharts = useCallback(async (genre: string, filter: SearchMediaFilter) => {
+    const cacheKey = `${filter}:${genre.toLowerCase()}`;
+    const cached = chartsCacheRef.current.get(cacheKey);
+    if (cached) {
+      setChartsError('');
+      setChartTracks(cached.tracks || []);
+      setIsLoadingCharts(false);
+      return;
+    }
+
+    chartsAbortRef.current?.abort();
+    const controller = new AbortController();
+    chartsAbortRef.current = controller;
+    const timeoutId = setTimeout(() => controller.abort(), 4500);
+
     setIsLoadingCharts(true);
     setChartsError('');
     try {
       const res = await fetch(
-        `/api/charts?genre=${encodeURIComponent(genre)}&type=${encodeURIComponent(filter)}`
+        `/api/charts?genre=${encodeURIComponent(genre)}&type=${encodeURIComponent(filter)}`,
+        { signal: controller.signal }
       );
+      clearTimeout(timeoutId);
       if (res.ok) {
         const data = (await res.json()) as ChartsResponse;
-        setChartTracks(data.tracks || []);
+        if (chartsAbortRef.current === controller) {
+          chartsCacheRef.current.set(cacheKey, data);
+          setChartTracks(data.tracks || []);
+        }
         return;
       }
       const fallback = await fetchChartsDirect(genre, filter);
-      setChartTracks(fallback.tracks || []);
+      if (chartsAbortRef.current === controller) {
+        chartsCacheRef.current.set(cacheKey, fallback);
+        setChartTracks(fallback.tracks || []);
+      }
     } catch {
+      clearTimeout(timeoutId);
+      if (chartsAbortRef.current !== controller) return;
       try {
         const fallback = await fetchChartsDirect(genre, filter);
-        setChartTracks(fallback.tracks || []);
+        if (chartsAbortRef.current === controller) {
+          chartsCacheRef.current.set(cacheKey, fallback);
+          setChartTracks(fallback.tracks || []);
+        }
       } catch {
         setChartsError('Could not load charts right now. Check your connection and try again.');
       }
     } finally {
-      setIsLoadingCharts(false);
+      clearTimeout(timeoutId);
+      if (chartsAbortRef.current === controller) setIsLoadingCharts(false);
     }
   }, []);
 
@@ -206,7 +238,7 @@ export default function App() {
     fetchCharts('All', 'all');
   }, [fetchCharts]);
 
-  // Perform search (tries backend proxy first, falls back to direct browser APIs if /api/* is unavailable)
+  // Perform search with instant session cache, request cancellation, and fast direct fallback
   const runSearch = useCallback(
     async (rawTerm: string, filter: SearchMediaFilter = mediaFilter) => {
       const term = rawTerm.trim();
@@ -215,38 +247,68 @@ export default function App() {
       setQueryInput(term);
       setSubmittedQuery(term);
       setActiveTab('search');
-      setIsSearching(true);
       setSearchError('');
-      setSearchBroadened(false);
 
       setRecentSearches((prev) => {
         const next = [term, ...prev.filter((item) => item.toLowerCase() !== term.toLowerCase())];
         return next.slice(0, 6);
       });
 
+      const cacheKey = `${filter}:${term.toLowerCase()}`;
+      const cached = searchCacheRef.current.get(cacheKey);
+      if (cached) {
+        searchAbortRef.current?.abort();
+        setSearchTracks(cached.tracks || []);
+        setSearchBroadened(Boolean(cached.broadened));
+        setIsSearching(false);
+        return;
+      }
+
+      searchAbortRef.current?.abort();
+      const controller = new AbortController();
+      searchAbortRef.current = controller;
+      const timeoutId = setTimeout(() => controller.abort(), 4500);
+
+      setIsSearching(true);
+      setSearchBroadened(false);
+
       try {
         const res = await fetch(
-          `/api/search?q=${encodeURIComponent(term)}&type=${encodeURIComponent(filter)}`
+          `/api/search?q=${encodeURIComponent(term)}&type=${encodeURIComponent(filter)}`,
+          { signal: controller.signal }
         );
+        clearTimeout(timeoutId);
         if (res.ok) {
           const data = (await res.json()) as SearchResponse;
-          setSearchTracks(data.tracks || []);
-          setSearchBroadened(Boolean(data.broadened));
+          if (searchAbortRef.current === controller) {
+            if (data.tracks?.length) searchCacheRef.current.set(cacheKey, data);
+            setSearchTracks(data.tracks || []);
+            setSearchBroadened(Boolean(data.broadened));
+          }
           return;
         }
         const fallback = await searchMusicDirect(term, filter);
-        setSearchTracks(fallback.tracks || []);
-        setSearchBroadened(Boolean(fallback.broadened));
-      } catch {
-        try {
-          const fallback = await searchMusicDirect(term, filter);
+        if (searchAbortRef.current === controller) {
+          if (fallback.tracks?.length) searchCacheRef.current.set(cacheKey, fallback);
           setSearchTracks(fallback.tracks || []);
           setSearchBroadened(Boolean(fallback.broadened));
+        }
+      } catch {
+        clearTimeout(timeoutId);
+        if (searchAbortRef.current !== controller) return;
+        try {
+          const fallback = await searchMusicDirect(term, filter);
+          if (searchAbortRef.current === controller) {
+            if (fallback.tracks?.length) searchCacheRef.current.set(cacheKey, fallback);
+            setSearchTracks(fallback.tracks || []);
+            setSearchBroadened(Boolean(fallback.broadened));
+          }
         } catch {
           setSearchError('Search is temporarily unavailable. Please try again.');
         }
       } finally {
-        setIsSearching(false);
+        clearTimeout(timeoutId);
+        if (searchAbortRef.current === controller) setIsSearching(false);
       }
     },
     [mediaFilter]

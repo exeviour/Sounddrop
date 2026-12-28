@@ -234,7 +234,7 @@ function mapItunesVideo(raw: Record<string, any>): NormalizedTrack | null {
   };
 }
 
-async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<any> {
+async function fetchJsonWithTimeout(url: string, timeoutMs = 3000): Promise<any> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -249,6 +249,28 @@ async function fetchJsonWithTimeout(url: string, timeoutMs = 8000): Promise<any>
   } finally {
     clearTimeout(timer);
   }
+}
+
+const MEMORY_CACHE_TTL_MS = 5 * 60 * 1000;
+const MEMORY_CACHE_MAX = 120;
+const responseCache = new Map<string, { expiresAt: number; value: unknown }>();
+
+function getCached<T>(key: string): T | null {
+  const hit = responseCache.get(key);
+  if (!hit) return null;
+  if (Date.now() > hit.expiresAt) {
+    responseCache.delete(key);
+    return null;
+  }
+  return hit.value as T;
+}
+
+function setCached(key: string, value: unknown): void {
+  if (responseCache.size >= MEMORY_CACHE_MAX) {
+    const oldestKey = responseCache.keys().next().value;
+    if (oldestKey) responseCache.delete(oldestKey);
+  }
+  responseCache.set(key, { expiresAt: Date.now() + MEMORY_CACHE_TTL_MS, value });
 }
 
 async function queryDeezerTracks(term: string, limit = 16): Promise<NormalizedTrack[]> {
@@ -280,11 +302,13 @@ async function queryAudiusTracks(term: string, limit = 10): Promise<NormalizedTr
 }
 
 async function queryItunesAudioMultiRegion(term: string, limit = 12): Promise<NormalizedTrack[]> {
-  const regions = ['ZA', 'ZW', 'US'];
+  // ZA covers Southern African & Zimbabwean catalogs; US catches global releases without redundant ZW round-trip
+  const regions = ['ZA', 'US'];
   const batches = await Promise.all(
     regions.map((country) =>
       fetchJsonWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=music&entity=song&limit=${limit}`
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=music&entity=song&limit=${limit}`,
+        3000
       )
         .then((json) =>
           Array.isArray(json?.results)
@@ -310,12 +334,17 @@ async function queryItunesAudioMultiRegion(term: string, limit = 12): Promise<No
   return merged;
 }
 
-async function queryItunesVideosMultiRegion(term: string, limit = 8): Promise<NormalizedTrack[]> {
-  const regions = ['ZA', 'US'];
+async function queryItunesVideosMultiRegion(
+  term: string,
+  limit = 8,
+  includeUs = false
+): Promise<NormalizedTrack[]> {
+  const regions = includeUs ? ['ZA', 'US'] : ['ZA'];
   const batches = await Promise.all(
     regions.map((country) =>
       fetchJsonWithTimeout(
-        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=musicVideo&entity=musicVideo&limit=${limit}`
+        `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=${country}&media=musicVideo&entity=musicVideo&limit=${limit}`,
+        3000
       )
         .then((json) =>
           Array.isArray(json?.results)
@@ -382,10 +411,10 @@ function mergeSearchResults(
 
 async function executeSearchPass(q: string, type: SearchMediaType) {
   const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks] = await Promise.all([
-    type === 'video' ? Promise.resolve([]) : queryDeezerTracks(q, 16),
-    type === 'video' ? Promise.resolve([]) : queryAudiusTracks(q, 8),
+    type === 'video' ? Promise.resolve([]) : queryDeezerTracks(q, 14),
+    type === 'video' ? Promise.resolve([]) : queryAudiusTracks(q, 6),
     type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(q, 10),
-    type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(q, 8),
+    type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(q, 6, type === 'video'),
   ]);
 
   return {
@@ -406,6 +435,10 @@ async function executeSearchPass(q: string, type: SearchMediaType) {
 export async function searchCatalog(rawQuery: string, rawType?: string): Promise<SearchApiResult> {
   const type: SearchMediaType = rawType === 'audio' || rawType === 'video' ? rawType : 'all';
   const q = rawQuery.trim().slice(0, 120);
+  const cacheKey = `search:${type}:${q.toLowerCase()}`;
+  const cached = getCached<SearchApiResult>(cacheKey);
+  if (cached) return cached;
+
   const firstPass = await executeSearchPass(q, type);
 
   let tracks = firstPass.combined;
@@ -417,25 +450,41 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
     itunesVideo: firstPass.itunesVideoTracks.length,
   };
 
+  // Lightweight Pass 2 fallback: only query Deezer + iTunes ZA for the 2 strongest sub-terms
   const words = q.split(/\s+/).filter((w) => w.length >= 2);
-  if (tracks.length < 4 && words.length >= 2) {
-    const candidates: string[] = [];
-    if (words.length >= 3) {
-      candidates.push(words.slice(0, 2).join(' '));
-      candidates.push(words.slice(1).join(' '));
-      candidates.push(`${words[0]} zimbabwe`);
-    } else {
-      candidates.push(words[0]);
-      candidates.push(words[1]);
-      candidates.push(`${words[0]} zimbabwe`);
-    }
+  if (tracks.length < 4 && words.length >= 2 && type !== 'video') {
+    const candidates =
+      words.length >= 3
+        ? [words.slice(0, 2).join(' '), `${words[0]} zimbabwe`]
+        : [words[0], `${words[0]} zimbabwe`];
 
     const uniqueCandidates = [...new Set(candidates)].filter(
       (c) => c.toLowerCase() !== q.toLowerCase()
     );
 
     const fallbackResults = await Promise.all(
-      uniqueCandidates.map((term) => executeSearchPass(term, type))
+      uniqueCandidates.map(async (term) => {
+        const [dz, it] = await Promise.all([
+          queryDeezerTracks(term, 10),
+          fetchJsonWithTimeout(
+            `https://itunes.apple.com/search?term=${encodeURIComponent(term)}&country=ZA&media=music&entity=song&limit=10`,
+            2500
+          )
+            .then((json) =>
+              Array.isArray(json?.results)
+                ? json.results
+                    .map(mapItunesAudio)
+                    .filter((t: NormalizedTrack | null): t is NormalizedTrack => Boolean(t))
+                : []
+            )
+            .catch(() => [] as NormalizedTrack[]),
+        ]);
+        return {
+          deezerTracks: dz,
+          itunesAudioTracks: it,
+          combined: mergeSearchResults(type, dz, [], it, []),
+        };
+      })
     );
 
     const seenKeys = new Set(tracks.map((t) => t.key));
@@ -454,9 +503,9 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
       }
       sources = {
         deezer: sources.deezer + batch.deezerTracks.length,
-        audius: sources.audius + batch.audiusTracks.length,
+        audius: sources.audius,
         itunesAudio: sources.itunesAudio + batch.itunesAudioTracks.length,
-        itunesVideo: sources.itunesVideo + batch.itunesVideoTracks.length,
+        itunesVideo: sources.itunesVideo,
       };
     }
 
@@ -483,7 +532,7 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
     }
   }
 
-  return {
+  const result: SearchApiResult = {
     query: q,
     type,
     tracks,
@@ -491,11 +540,16 @@ export async function searchCatalog(rawQuery: string, rawType?: string): Promise
     broadenedFrom: broadened ? q : undefined,
     sources,
   };
+  if (tracks.length > 0) setCached(cacheKey, result);
+  return result;
 }
 
 export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): Promise<ChartsApiResult> {
   const genre = typeof rawGenre === 'string' && rawGenre.trim() ? rawGenre.trim() : 'All';
   const type: SearchMediaType = rawType === 'audio' || rawType === 'video' ? rawType : 'all';
+  const cacheKey = `charts:${type}:${genre.toLowerCase()}`;
+  const cached = getCached<ChartsApiResult>(cacheKey);
+  if (cached) return cached;
 
   const genreQueryMap: Record<
     string,
@@ -554,10 +608,10 @@ export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): P
     : `https://api.audius.co/v1/tracks/trending?app_name=${AUDIUS_APP_NAME}&limit=8`;
 
   const [deezerTracks, audiusTracks, itunesAudioTracks, itunesVideoTracks] = await Promise.all([
-    type === 'video' ? Promise.resolve([]) : queryDeezerTracks(preset.deezerTerm, 14),
+    type === 'video' ? Promise.resolve([]) : queryDeezerTracks(preset.deezerTerm, 12),
     type === 'video'
       ? Promise.resolve([])
-      : fetchJsonWithTimeout(audiusUrl)
+      : fetchJsonWithTimeout(audiusUrl, 3000)
           .then((json) =>
             Array.isArray(json?.data)
               ? json.data
@@ -567,7 +621,7 @@ export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): P
           )
           .catch(() => [] as NormalizedTrack[]),
     type === 'video' ? Promise.resolve([]) : queryItunesAudioMultiRegion(preset.itunesTerm, 10),
-    type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(preset.itunesTerm, 8),
+    type === 'audio' ? Promise.resolve([]) : queryItunesVideosMultiRegion(preset.itunesTerm, 6, type === 'video'),
   ]);
 
   const tracks = mergeSearchResults(
@@ -578,11 +632,13 @@ export async function fetchChartsCatalog(rawGenre?: string, rawType?: string): P
     itunesVideoTracks
   );
 
-  return {
+  const result: ChartsApiResult = {
     genre: genre in genreQueryMap ? genre : 'All',
     type,
     tracks,
   };
+  if (tracks.length > 0) setCached(cacheKey, result);
+  return result;
 }
 
 async function resolveItunesMedia(
