@@ -1,0 +1,17 @@
+{
+  "name": "SoundDrop",
+  "short_name": "SoundDrop",
+  "description": "Fast music and video search, streaming, charts, and downloads.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#0c1a25",
+  "theme_color": "#0284c7",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

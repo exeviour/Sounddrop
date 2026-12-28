@@ -1,0 +1,6 @@
+{
+  "name": "SoundDrop",
+  "description": "Fast music and video search, streaming, charts, and downloads for MP3 audio and MP4 video.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
