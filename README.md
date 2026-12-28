@@ -1,0 +1,1 @@
+Media discovery / search & offline playback: Apps using the SoundDrop name are generally positioned around browsing tracks/charts, managing a local library, and playing audio offline (for example, Android music/client apps and offline-player listings).
