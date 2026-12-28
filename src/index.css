@@ -69,6 +69,43 @@
   padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
 }
 
+.pt-safe {
+  padding-top: max(0.75rem, env(safe-area-inset-top));
+}
+
+@keyframes sd-vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.vinyl-spin {
+  animation: sd-vinyl-spin 14s linear infinite;
+}
+
+.vinyl-spin-paused {
+  animation: sd-vinyl-spin 14s linear infinite;
+  animation-play-state: paused;
+}
+
+@keyframes sd-now-playing-in {
+  from {
+    opacity: 0;
+    transform: translateY(20px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.now-playing-enter {
+  animation: sd-now-playing-in 0.22s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
 /* Custom sleek range slider for audio seek bar */
 input[type="range"].seek-slider {
   -webkit-appearance: none;

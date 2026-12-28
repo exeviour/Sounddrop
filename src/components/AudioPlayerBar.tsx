@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  ChevronUp,
   Download,
   Loader2,
   Pause,
@@ -11,19 +12,29 @@ import {
   X,
 } from 'lucide-react';
 import type { MusicTrack } from '../types.ts';
+import type { RepeatMode } from './NowPlayingModal.tsx';
 import { formatDuration } from '../lib/audioExport.ts';
 import { TrackArtwork } from './TrackArtwork.tsx';
+
+export interface AudioProgressState {
+  currentTime: number;
+  duration: number;
+  isBuffering: boolean;
+}
 
 interface AudioPlayerBarProps {
   track: MusicTrack;
   isPlaying: boolean;
   onPlayStateChange: (playing: boolean) => void;
+  onProgressChange?: (state: AudioProgressState) => void;
+  seekTarget?: { time: number; seq: number } | null;
+  repeatMode?: RepeatMode;
   onPrev: () => void;
   onNext: () => void;
   hasPrev: boolean;
   hasNext: boolean;
   onDownload: (track: MusicTrack) => void;
-  onOpenDetail: (track: MusicTrack) => void;
+  onOpenNowPlaying: () => void;
   onClose: () => void;
   onError: (msg: string) => void;
   playRequestKey: number;
@@ -33,12 +44,15 @@ export function AudioPlayerBar({
   track,
   isPlaying,
   onPlayStateChange,
+  onProgressChange,
+  seekTarget,
+  repeatMode = 'off',
   onPrev,
   onNext,
   hasPrev,
   hasNext,
   onDownload,
-  onOpenDetail,
+  onOpenNowPlaying,
   onClose,
   onError,
   playRequestKey,
@@ -48,6 +62,18 @@ export function AudioPlayerBar({
   const [duration, setDuration] = useState(0);
   const [isBuffering, setIsBuffering] = useState(true);
   const [isMuted, setIsMuted] = useState(false);
+
+  // Sync progress upward for the full-screen Now Playing view without re-mounting <audio>.
+  useEffect(() => {
+    onProgressChange?.({ currentTime, duration, isBuffering });
+  }, [currentTime, duration, isBuffering, onProgressChange]);
+
+  // Apply external seek commands triggered from the waveform scrubber.
+  useEffect(() => {
+    if (!seekTarget || !audioRef.current) return;
+    audioRef.current.currentTime = seekTarget.time;
+    setCurrentTime(seekTarget.time);
+  }, [seekTarget]);
 
   // Sync track source and start playback
   useEffect(() => {
@@ -68,7 +94,7 @@ export function AudioPlayerBar({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track.key, playRequestKey]);
 
-  // Sync play/pause toggle from UI cards
+  // Sync play/pause toggle from UI cards and full-screen player
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio) return;
@@ -108,7 +134,12 @@ export function AudioPlayerBar({
           if (Number.isFinite(d) && d > 0) setDuration(d);
         }}
         onEnded={() => {
-          if (hasNext) {
+          if (repeatMode === 'one' && audioRef.current) {
+            audioRef.current.currentTime = 0;
+            audioRef.current.play().catch(() => onPlayStateChange(false));
+            return;
+          }
+          if (hasNext || repeatMode === 'all') {
             onNext();
           } else {
             onPlayStateChange(false);
@@ -152,21 +183,22 @@ export function AudioPlayerBar({
 
       {/* Controls row */}
       <div className="max-w-6xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between gap-3">
-        {/* Track info */}
+        {/* Track info — tap to open full-screen Now Playing view */}
         <button
           type="button"
-          onClick={() => onOpenDetail(track)}
-          className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+          onClick={onOpenNowPlaying}
+          className="group flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+          aria-label={`Open full player for ${track.title}`}
         >
           <TrackArtwork
             src={track.artworkUrl}
             fallbackSrc={track.artworkFallbackUrl}
             alt={track.title}
             mediaKind={track.mediaKind}
-            className="w-10 h-10 rounded-lg"
+            className="w-10 h-10 rounded-lg shrink-0"
             iconClassName="w-5 h-5"
           />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
               {track.title}
             </p>
@@ -178,6 +210,7 @@ export function AudioPlayerBar({
               </span>
             </p>
           </div>
+          <ChevronUp className="w-4 h-4 text-slate-400 group-hover:text-sky-600 dark:group-hover:text-sky-400 shrink-0 transition-transform group-hover:-translate-y-0.5" />
         </button>
 
         {/* Playback controls */}
@@ -210,7 +243,7 @@ export function AudioPlayerBar({
           <button
             type="button"
             onClick={onNext}
-            disabled={!hasNext}
+            disabled={!hasNext && repeatMode !== 'all'}
             className="hidden sm:flex min-w-[36px] min-h-[36px] items-center justify-center rounded-full text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-[#1a3042] disabled:opacity-35 cursor-pointer"
             aria-label="Next track"
           >

@@ -27,6 +27,9 @@ import {
 import { Header } from './components/Header.tsx';
 import { TrackCard } from './components/TrackCard.tsx';
 import { AudioPlayerBar } from './components/AudioPlayerBar.tsx';
+import type { AudioProgressState } from './components/AudioPlayerBar.tsx';
+import { NowPlayingModal } from './components/NowPlayingModal.tsx';
+import type { RepeatMode } from './components/NowPlayingModal.tsx';
 import { VideoPlayerModal } from './components/VideoPlayerModal.tsx';
 import { TrackDetailModal } from './components/TrackDetailModal.tsx';
 import { InfoModal } from './components/InfoModal.tsx';
@@ -111,8 +114,18 @@ export default function App() {
 
   // Player state
   const [currentAudio, setCurrentAudio] = useState<MusicTrack | null>(null);
+  const [playbackQueue, setPlaybackQueue] = useState<MusicTrack[]>([]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playRequestKey, setPlayRequestKey] = useState(0);
+  const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
+  const [shuffleEnabled, setShuffleEnabled] = useState(false);
+  const [repeatMode, setRepeatMode] = useState<RepeatMode>('off');
+  const [audioProgress, setAudioProgress] = useState<AudioProgressState>({
+    currentTime: 0,
+    duration: 0,
+    isBuffering: false,
+  });
+  const [seekTarget, setSeekTarget] = useState<{ time: number; seq: number } | null>(null);
   const [activeVideo, setActiveVideo] = useState<MusicTrack | null>(null);
 
   // Track detail & info modals
@@ -129,12 +142,114 @@ export default function App() {
   const chartsCacheRef = useRef<Map<string, ChartsResponse>>(new Map());
   const searchAbortRef = useRef<AbortController | null>(null);
   const chartsAbortRef = useRef<AbortController | null>(null);
+  const overlayStackRef = useRef<Array<'now-playing' | 'video' | 'detail' | 'info'>>([]);
+  const suppressPopStateRef = useRef(0);
   const { isInstallable, isInstalled, isIOS, install: triggerPwaInstall } = usePWAInstall();
 
   const showToast = useCallback((message: string) => {
     setToastMessage(message);
     if (toastTimerRef.current) clearTimeout(toastTimerRef.current);
     toastTimerRef.current = setTimeout(() => setToastMessage(null), 3200);
+  }, []);
+
+  const pushOverlayHistory = useCallback((overlay: 'now-playing' | 'video' | 'detail' | 'info') => {
+    const stack = overlayStackRef.current;
+    if (stack[stack.length - 1] === overlay) return;
+    stack.push(overlay);
+    try {
+      window.history.pushState({ ...(window.history.state || {}), sdOverlay: overlay }, '');
+    } catch {
+      // Ignore restricted history environments
+    }
+  }, []);
+
+  const popOverlayHistory = useCallback((overlay: 'now-playing' | 'video' | 'detail' | 'info') => {
+    const stack = overlayStackRef.current;
+    if (stack.length > 0 && stack[stack.length - 1] === overlay) {
+      stack.pop();
+      suppressPopStateRef.current += 1;
+      try {
+        window.history.back();
+      } catch {
+        suppressPopStateRef.current = Math.max(0, suppressPopStateRef.current - 1);
+      }
+      return;
+    }
+    const idx = stack.lastIndexOf(overlay);
+    if (idx !== -1) {
+      stack.splice(idx, 1);
+    }
+  }, []);
+
+  const openNowPlaying = useCallback(() => {
+    setIsNowPlayingOpen(true);
+    pushOverlayHistory('now-playing');
+  }, [pushOverlayHistory]);
+
+  const closeNowPlaying = useCallback(() => {
+    setIsNowPlayingOpen(false);
+    popOverlayHistory('now-playing');
+  }, [popOverlayHistory]);
+
+  const openVideo = useCallback(
+    (track: MusicTrack) => {
+      setActiveVideo(track);
+      pushOverlayHistory('video');
+    },
+    [pushOverlayHistory]
+  );
+
+  const closeVideo = useCallback(() => {
+    setActiveVideo(null);
+    popOverlayHistory('video');
+  }, [popOverlayHistory]);
+
+  const openDetail = useCallback(
+    (track: MusicTrack) => {
+      setDetailTrack(track);
+      pushOverlayHistory('detail');
+    },
+    [pushOverlayHistory]
+  );
+
+  const closeDetail = useCallback(() => {
+    setDetailTrack(null);
+    popOverlayHistory('detail');
+  }, [popOverlayHistory]);
+
+  const openInfo = useCallback(
+    (page: InfoModalPage) => {
+      setInfoPage(page);
+      pushOverlayHistory('info');
+    },
+    [pushOverlayHistory]
+  );
+
+  const closeInfo = useCallback(() => {
+    setInfoPage(null);
+    popOverlayHistory('info');
+  }, [popOverlayHistory]);
+
+  useEffect(() => {
+    const handlePopState = () => {
+      if (suppressPopStateRef.current > 0) {
+        suppressPopStateRef.current -= 1;
+        return;
+      }
+      const popped = overlayStackRef.current.pop();
+      if (!popped) return;
+      if (popped === 'detail') {
+        setDetailTrack(null);
+      } else if (popped === 'video') {
+        setActiveVideo(null);
+      } else if (popped === 'info') {
+        setInfoPage(null);
+      } else if (popped === 'now-playing') {
+        setIsNowPlayingOpen(false);
+      }
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
   }, []);
 
   // Sync dark mode class on <html>
@@ -349,23 +464,6 @@ export default function App() {
     fetchCharts(genre, mediaFilter);
   };
 
-  const handlePlay = (track: MusicTrack) => {
-    if (track.mediaKind === 'video') {
-      setIsPlaying(false);
-      setActiveVideo(track);
-      return;
-    }
-
-    if (currentAudio?.key === track.key) {
-      setIsPlaying((prev) => !prev);
-      return;
-    }
-
-    setCurrentAudio(track);
-    setIsPlaying(true);
-    setPlayRequestKey((k) => k + 1);
-  };
-
   const visibleSearchTracks = useMemo(
     () => (fullLengthOnly ? searchTracks.filter((t) => t.isFullLength) : searchTracks),
     [searchTracks, fullLengthOnly]
@@ -376,8 +474,7 @@ export default function App() {
     [chartTracks, fullLengthOnly]
   );
 
-  // Active playlist for Prev / Next buttons in audio player
-  const activePlaylist = useMemo(() => {
+  const getCurrentViewAudioList = useCallback(() => {
     let sourceList: MusicTrack[];
     if (activeTab === 'saved') sourceList = savedTracks;
     else if (activeTab === 'downloads') sourceList = downloadHistory.map((d) => d.track);
@@ -386,27 +483,95 @@ export default function App() {
     return sourceList.filter((t) => t.mediaKind === 'audio');
   }, [activeTab, savedTracks, downloadHistory, visibleChartTracks, visibleSearchTracks, submittedQuery]);
 
+  const handlePlay = (track: MusicTrack) => {
+    if (track.mediaKind === 'video') {
+      setIsPlaying(false);
+      openVideo(track);
+      return;
+    }
+
+    if (currentAudio?.key === track.key) {
+      setIsPlaying((prev) => !prev);
+      return;
+    }
+
+    const viewList = getCurrentViewAudioList();
+    const nextQueue = viewList.some((t) => t.key === track.key)
+      ? viewList
+      : [track, ...viewList.filter((t) => t.key !== track.key)];
+    setPlaybackQueue(nextQueue);
+    setCurrentAudio(track);
+    setIsPlaying(true);
+    setPlayRequestKey((k) => k + 1);
+  };
+
+  // Active playlist for Prev / Next buttons (locked to the list playback started from)
+  const activePlaylist = useMemo(
+    () => (playbackQueue.length > 0 ? playbackQueue : getCurrentViewAudioList()),
+    [playbackQueue, getCurrentViewAudioList]
+  );
+
   const currentIdx = currentAudio
     ? activePlaylist.findIndex((t) => t.key === currentAudio.key)
     : -1;
 
+  const hasPrev =
+    audioProgress.currentTime > 3 ||
+    currentIdx > 0 ||
+    (activePlaylist.length > 1 && (repeatMode === 'all' || shuffleEnabled));
+
+  const hasNext =
+    (currentIdx >= 0 && currentIdx < activePlaylist.length - 1) ||
+    (activePlaylist.length > 1 && (repeatMode === 'all' || shuffleEnabled));
+
   const handlePrevTrack = () => {
+    if (audioProgress.currentTime > 3) {
+      setSeekTarget((prev) => ({ time: 0, seq: (prev?.seq ?? 0) + 1 }));
+      return;
+    }
     if (currentIdx > 0) {
       const prev = activePlaylist[currentIdx - 1];
       setCurrentAudio(prev);
+      setIsPlaying(true);
+      setPlayRequestKey((k) => k + 1);
+    } else if ((repeatMode === 'all' || shuffleEnabled) && activePlaylist.length > 1) {
+      setCurrentAudio(activePlaylist[activePlaylist.length - 1]);
       setIsPlaying(true);
       setPlayRequestKey((k) => k + 1);
     }
   };
 
   const handleNextTrack = () => {
+    if (activePlaylist.length === 0) return;
+    if (shuffleEnabled && activePlaylist.length > 1) {
+      let randomIdx = Math.floor(Math.random() * activePlaylist.length);
+      if (randomIdx === currentIdx) {
+        randomIdx = (randomIdx + 1) % activePlaylist.length;
+      }
+      setCurrentAudio(activePlaylist[randomIdx]);
+      setIsPlaying(true);
+      setPlayRequestKey((k) => k + 1);
+      return;
+    }
     if (currentIdx >= 0 && currentIdx < activePlaylist.length - 1) {
       const next = activePlaylist[currentIdx + 1];
       setCurrentAudio(next);
       setIsPlaying(true);
       setPlayRequestKey((k) => k + 1);
+    } else if (repeatMode === 'all' && activePlaylist.length > 0) {
+      setCurrentAudio(activePlaylist[0]);
+      setIsPlaying(true);
+      setPlayRequestKey((k) => k + 1);
     }
   };
+
+  const handleCycleRepeat = () => {
+    setRepeatMode((prev) => (prev === 'off' ? 'all' : prev === 'all' ? 'one' : 'off'));
+  };
+
+  const handleSeek = useCallback((timeSec: number) => {
+    setSeekTarget((prev) => ({ time: timeSec, seq: (prev?.seq ?? 0) + 1 }));
+  }, []);
 
   const recordDownload = useCallback((track: MusicTrack, format: string, fileName: string, sizeBytes?: number) => {
     const entry: DownloadRecord = {
@@ -423,7 +588,7 @@ export default function App() {
   const handleDownload = useCallback(
     async (track: MusicTrack) => {
       if (track.source === 'dailymotion' || !track.downloadUrl) {
-        setActiveVideo(track);
+        openVideo(track);
         showToast('Streaming full video via Dailymotion.');
         return;
       }
@@ -457,7 +622,7 @@ export default function App() {
         showToast('Download failed. Please try again or pick another track.');
       }
     },
-    [downloadProgressMap, recordDownload, showToast]
+    [downloadProgressMap, openVideo, recordDownload, showToast]
   );
 
   const handleDownloadWav = useCallback(
@@ -520,7 +685,7 @@ export default function App() {
   const handleTriggerInstall = async () => {
     const accepted = await triggerPwaInstall();
     if (accepted) {
-      setInfoPage(null);
+      closeInfo();
       showToast('SoundDrop installed');
     }
   };
@@ -542,7 +707,7 @@ export default function App() {
           }
           onPlay={handlePlay}
           onDownload={handleDownload}
-          onOpenDetail={setDetailTrack}
+          onOpenDetail={openDetail}
           onToggleSave={handleToggleSave}
           onShare={handleShare}
           onCopyLink={handleCopyLink}
@@ -588,7 +753,7 @@ export default function App() {
         isDark={isDark}
         onToggleTheme={() => setIsDark((prev) => !prev)}
         onFocusSearch={handleFocusSearch}
-        onOpenInstall={() => setInfoPage('install')}
+        onOpenInstall={() => openInfo('install')}
         showInstallAction={!isInstalled}
         savedCount={savedTracks.length}
         downloadsCount={downloadHistory.length}
@@ -1120,7 +1285,7 @@ export default function App() {
                 if (isInstallable) {
                   handleTriggerInstall();
                 } else {
-                  setInfoPage('install');
+                  openInfo('install');
                 }
               }}
               className="min-h-[44px] px-6 rounded-full bg-white dark:bg-[#152838] border border-slate-200 dark:border-[#2a4256] hover:border-sky-400/60 text-sky-700 dark:text-sky-300 text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer"
@@ -1143,7 +1308,7 @@ export default function App() {
             <button
               key={link.id}
               type="button"
-              onClick={() => setInfoPage(link.id)}
+              onClick={() => openInfo(link.id)}
               className="text-sky-600 dark:text-sky-400 hover:underline underline-offset-4 cursor-pointer whitespace-nowrap"
             >
               {link.label}
@@ -1161,18 +1326,55 @@ export default function App() {
           track={currentAudio}
           isPlaying={isPlaying}
           onPlayStateChange={setIsPlaying}
+          onProgressChange={setAudioProgress}
+          seekTarget={seekTarget}
+          repeatMode={repeatMode}
           onPrev={handlePrevTrack}
           onNext={handleNextTrack}
-          hasPrev={currentIdx > 0}
-          hasNext={currentIdx >= 0 && currentIdx < activePlaylist.length - 1}
+          hasPrev={hasPrev}
+          hasNext={hasNext}
           onDownload={handleDownload}
-          onOpenDetail={setDetailTrack}
+          onOpenNowPlaying={openNowPlaying}
           onClose={() => {
             setIsPlaying(false);
+            if (isNowPlayingOpen) closeNowPlaying();
             setCurrentAudio(null);
+            setPlaybackQueue([]);
           }}
           onError={(msg) => showToast(msg)}
           playRequestKey={playRequestKey}
+        />
+      )}
+
+      {/* Full-Screen Unique Now Playing View */}
+      {isNowPlayingOpen && currentAudio && (
+        <NowPlayingModal
+          track={currentAudio}
+          isPlaying={isPlaying}
+          isBuffering={audioProgress.isBuffering}
+          currentTime={audioProgress.currentTime}
+          duration={audioProgress.duration}
+          isSaved={savedKeys.has(currentAudio.key)}
+          hasPrev={hasPrev}
+          hasNext={hasNext}
+          shuffleEnabled={shuffleEnabled}
+          repeatMode={repeatMode}
+          downloadProgress={
+            downloadProgressMap[currentAudio.key] !== undefined
+              ? downloadProgressMap[currentAudio.key]
+              : null
+          }
+          onTogglePlay={() => setIsPlaying((prev) => !prev)}
+          onSeek={handleSeek}
+          onPrev={handlePrevTrack}
+          onNext={handleNextTrack}
+          onToggleShuffle={() => setShuffleEnabled((prev) => !prev)}
+          onCycleRepeat={handleCycleRepeat}
+          onToggleSave={handleToggleSave}
+          onDownload={handleDownload}
+          onOpenFormats={openDetail}
+          onShare={handleShare}
+          onClose={closeNowPlaying}
         />
       )}
 
@@ -1181,7 +1383,7 @@ export default function App() {
         <VideoPlayerModal
           track={activeVideo}
           onDownload={handleDownload}
-          onClose={() => setActiveVideo(null)}
+          onClose={closeVideo}
         />
       )}
 
@@ -1202,7 +1404,7 @@ export default function App() {
           onDownloadWav={handleDownloadWav}
           onToggleSave={handleToggleSave}
           onShare={handleShare}
-          onClose={() => setDetailTrack(null)}
+          onClose={closeDetail}
         />
       )}
 
@@ -1212,7 +1414,7 @@ export default function App() {
           page={infoPage}
           canPromptInstall={isInstallable}
           onTriggerInstall={handleTriggerInstall}
-          onClose={() => setInfoPage(null)}
+          onClose={closeInfo}
         />
       )}
 
