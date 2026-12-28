@@ -142,9 +142,11 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
         hlsRef.current = null;
         setIsLoading(false);
         setErrorMessage(
-          data.type === Hls.ErrorTypes.NETWORK_ERROR
-            ? 'This video stream could not be loaded right now.'
-            : 'Unable to play this video in your browser.'
+          data.response?.code === 403 && isDailymotion
+            ? 'Dailymotion blocked this stream from the server right now.'
+            : data.type === Hls.ErrorTypes.NETWORK_ERROR
+              ? 'This video stream could not be loaded right now.'
+              : 'Unable to play this video in your browser.'
         );
         setErrorDetail(reason || null);
       });
@@ -250,13 +252,26 @@ export function VideoPlayerModal({ track, onDownload, onClose }: VideoPlayerModa
               {errorDetail && (
                 <p className="text-[11px] text-slate-400 max-w-sm break-all">{errorDetail}</p>
               )}
-              <button
-                type="button"
-                onClick={() => setRetryCount((n) => n + 1)}
-                className="mt-1 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold transition-colors cursor-pointer"
-              >
-                Try again
-              </button>
+              <div className="mt-1 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => setRetryCount((n) => n + 1)}
+                  className="px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-sm font-semibold transition-colors cursor-pointer"
+                >
+                  Try again
+                </button>
+                {isDailymotion && (
+                  <a
+                    href={track.externalUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/20 text-white text-sm font-semibold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Open on Dailymotion</span>
+                  </a>
+                )}
+              </div>
             </div>
           )}
         </div>

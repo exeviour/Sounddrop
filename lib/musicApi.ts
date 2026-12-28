@@ -1112,8 +1112,16 @@ function rewriteHlsPlaylist(
   return { rewritten, segments };
 }
 
+const BROWSER_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+const MOBILE_SAFARI_USER_AGENT =
+  'Mozilla/5.0 (iPhone; CPU iPhone OS 17_6 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Mobile/15E148 Safari/604.1';
+
 function extractSingleVariantUrl(masterBody: string, baseUrl: string): string | null {
   if (!masterBody.includes('#EXT-X-STREAM-INF')) return null;
+  // Never flatten master playlists with separate audio/subtitle renditions (#EXT-X-MEDIA),
+  // otherwise fMP4 videos like long mixes would lose their audio track.
+  if (masterBody.includes('#EXT-X-MEDIA:')) return null;
   const variantLines = masterBody
     .split(/\r?\n/)
     .map((l) => l.trim())
@@ -1128,12 +1136,42 @@ function extractSingleVariantUrl(masterBody: string, baseUrl: string): string | 
   }
 }
 
-async function resolveDailymotionHlsUrl(id: string): Promise<string | null> {
+function extractCookieHeader(headers: Headers): string {
+  const getSetCookie = (headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
+  const rawCookies =
+    typeof getSetCookie === 'function'
+      ? getSetCookie.call(headers)
+      : (() => {
+          const single = headers.get('set-cookie');
+          return single ? [single] : [];
+        })();
+  return rawCookies
+    .map((entry) => entry.split(';')[0]?.trim())
+    .filter(Boolean)
+    .join('; ');
+}
+
+async function resolveDailymotionHlsUrl(
+  id: string
+): Promise<{ url: string; cookieHeader: string } | null> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
   try {
-    const meta = await fetchJsonWithTimeout(
+    const res = await fetch(
       `https://www.dailymotion.com/player/metadata/video/${encodeURIComponent(id)}`,
-      4500
+      {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': BROWSER_USER_AGENT,
+          Accept: 'application/json',
+          'Accept-Language': 'en-US,en;q=0.9',
+          Referer: 'https://www.dailymotion.com/',
+        },
+      }
     );
+    if (!res.ok) return null;
+    const cookieHeader = extractCookieHeader(res.headers);
+    const meta: any = await res.json();
     if (!meta || meta.error || meta.protected_delivery === true) return null;
 
     const qualities = meta.qualities;
@@ -1157,23 +1195,50 @@ async function resolveDailymotionHlsUrl(id: string): Promise<string | null> {
 
     if (candidates.length === 0) return null;
     candidates.sort((a, b) => b.quality - a.quality);
-    return candidates[0].url;
+    return { url: candidates[0].url, cookieHeader };
   } catch {
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
-async function fetchHlsUpstream(url: string, parentSignal: AbortSignal, timeoutMs = 8000): Promise<Response> {
+interface HlsFetchOptions {
+  cookieHeader?: string;
+  userAgent?: string;
+  includeOrigin?: boolean;
+  includeReferer?: boolean;
+}
+
+async function fetchHlsUpstream(
+  url: string,
+  parentSignal: AbortSignal,
+  timeoutMs = 8000,
+  options: HlsFetchOptions = {}
+): Promise<Response> {
   const timeoutController = new AbortController();
   const timer = setTimeout(() => timeoutController.abort(), timeoutMs);
   const onParentAbort = () => timeoutController.abort();
   parentSignal.addEventListener('abort', onParentAbort, { once: true });
+
+  const headers: Record<string, string> = {
+    'User-Agent': options.userAgent || BROWSER_USER_AGENT,
+    Accept: '*/*',
+    'Accept-Language': 'en-US,en;q=0.9',
+  };
+  if (options.includeReferer !== false) {
+    headers.Referer = 'https://www.dailymotion.com/';
+  }
+  if (options.includeOrigin) {
+    headers.Origin = 'https://www.dailymotion.com';
+  }
+  if (options.cookieHeader) {
+    headers.Cookie = options.cookieHeader;
+  }
+
   try {
     return await fetch(url, {
-      headers: {
-        'User-Agent': USER_AGENT,
-        Referer: 'https://www.dailymotion.com/',
-      },
+      headers,
       redirect: 'follow',
       signal: timeoutController.signal,
     });
@@ -1183,36 +1248,70 @@ async function fetchHlsUpstream(url: string, parentSignal: AbortSignal, timeoutM
   }
 }
 
+async function fetchHlsManifestWithFallback(
+  url: string,
+  parentSignal: AbortSignal,
+  cookieHeader: string
+): Promise<Response> {
+  const primary = await fetchHlsUpstream(url, parentSignal, 6000, {
+    cookieHeader,
+    userAgent: BROWSER_USER_AGENT,
+    includeOrigin: true,
+    includeReferer: true,
+  });
+  if (primary.status !== 403) return primary;
+
+  const withoutOrigin = await fetchHlsUpstream(url, parentSignal, 6000, {
+    cookieHeader,
+    userAgent: MOBILE_SAFARI_USER_AGENT,
+    includeOrigin: false,
+    includeReferer: true,
+  });
+  if (withoutOrigin.status !== 403) return withoutOrigin;
+
+  return fetchHlsUpstream(url, parentSignal, 6000, {
+    userAgent: MOBILE_SAFARI_USER_AGENT,
+    includeOrigin: false,
+    includeReferer: false,
+  });
+}
+
 async function loadAndCacheDailymotionPlaylist(
   id: string,
   parentSignal: AbortSignal
-): Promise<CachedHlsEntry | { error: string; status: number }> {
+): Promise<CachedHlsEntry | { error: string; status: number; stage?: string }> {
   const existing = getCachedHls(id);
   if (existing) return existing;
 
-  const masterUrl = await resolveDailymotionHlsUrl(id);
-  if (!masterUrl) {
-    return { error: 'Video stream unavailable.', status: 404 };
+  const resolved = await resolveDailymotionHlsUrl(id);
+  if (!resolved) {
+    return { error: 'Video stream unavailable.', status: 404, stage: 'metadata' };
   }
 
-  let upstreamRes = await fetchHlsUpstream(masterUrl, parentSignal, 6000);
-  let finalUrl = upstreamRes.url || masterUrl;
+  const upstreamRes = await fetchHlsManifestWithFallback(
+    resolved.url,
+    parentSignal,
+    resolved.cookieHeader
+  );
+  let finalUrl = upstreamRes.url || resolved.url;
   if (!isAllowedDailymotionCdnUrl(finalUrl)) {
-    return { error: 'Invalid stream redirect.', status: 502 };
+    return { error: 'Invalid stream redirect.', status: 502, stage: 'master' };
   }
   if (!upstreamRes.ok) {
     const status = upstreamRes.status >= 400 && upstreamRes.status < 600 ? upstreamRes.status : 502;
-    return { error: 'Video stream unavailable.', status };
+    return { error: 'Video stream unavailable.', status, stage: 'master' };
   }
 
   let body = await upstreamRes.text();
   if (!body.trimStart().startsWith('#EXTM3U')) {
-    return { error: 'Invalid video playlist.', status: 502 };
+    return { error: 'Invalid video playlist.', status: 502, stage: 'master' };
   }
 
   const singleVariant = extractSingleVariantUrl(body, finalUrl);
   if (singleVariant) {
-    const variantRes = await fetchHlsUpstream(singleVariant, parentSignal, 6000);
+    const variantRes = await fetchHlsUpstream(singleVariant, parentSignal, 6000, {
+      cookieHeader: resolved.cookieHeader,
+    });
     const variantFinalUrl = variantRes.url || singleVariant;
     if (variantRes.ok && isAllowedDailymotionCdnUrl(variantFinalUrl)) {
       const variantBody = await variantRes.text();
@@ -1258,7 +1357,7 @@ export async function handleHlsProxyRequest(
 
       const loaded = await loadAndCacheDailymotionPlaylist(id, controller.signal);
       if ('error' in loaded) {
-        sendJson(res, loaded.status, { error: loaded.error });
+        sendJson(res, loaded.status, { error: loaded.error, stage: loaded.stage });
         return;
       }
 
